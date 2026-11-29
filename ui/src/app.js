@@ -472,8 +472,13 @@ function renderTopbar() {
   return `
     <header class="topbar">
       <div class="brand">
-        <span class="brand-title">哈基信使</span>
-        ${unread > 0 ? `<span class="badge badge-unread">${unread} 未读</span>` : '<span class="badge badge-ok">已清空</span>'}
+        <div class="brand-title-row">
+          <h1 class="brand-title">哈基信使 · AGY Pulse</h1>
+          ${unread > 0 ? `<span class="badge badge-unread">${unread} 未读</span>` : '<span class="badge badge-ok">已清空</span>'}
+        </div>
+        <div class="brand-sub-row">
+          <span class="brand-sub">零 Token 主动情报巡检与永久消息流</span>
+        </div>
       </div>
       <div class="tabs">
         <button class="tab-btn ${state.view === 'feed' ? 'active' : ''}" data-nav="feed">消息流</button>

@@ -167,14 +167,61 @@ textarea {
 
 .brand {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.brand-title-row {
+  display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .brand-title {
-  font-size: 14px;
+  margin: 0;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.01em;
+  line-height: 1.25;
+  color: var(--fg-1);
+  white-space: nowrap;
+}
+
+.brand-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+  line-height: 1.35;
+}
+
+.brand-sub {
+  font-size: 11.5px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+.brand-meta-sep {
+  font-size: 11px;
+  color: var(--fg-3);
+  opacity: 0.65;
+  user-select: none;
+}
+
+.brand-meta {
+  font-size: 11px;
+  color: var(--fg-3);
+  background: var(--bg-3);
+  padding: 1px 7px;
+  border-radius: 999px;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .badge {
@@ -881,7 +928,7 @@ textarea {
 
 .layout-popover {
   position: fixed;
-  top: 50px;
+  top: 58px;
   right: 14px;
   width: 312px;
   max-width: calc(100vw - 28px);
@@ -932,7 +979,7 @@ textarea {
 
 .toast {
   position: fixed;
-  top: 54px;
+  top: 62px;
   left: 50%;
   transform: translateX(-50%);
   right: auto;
