@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { sendPulseChat, testChatConnection } from '../lib/chat.mjs';
 import { runPulsePoll } from '../lib/collectors/index.mjs';
+import { validateChatSettings } from '../lib/chat-settings.mjs';
+import { isMessageRef, messageRef, PublicError, redactPulseData, redactSecrets } from '../lib/redact.mjs';
 import {
   addWatchItem,
   deleteMessage,
@@ -15,11 +16,14 @@ import {
   markAllRead,
   markMessagesRead,
   readConfig,
+  readChatCredentials,
+  readSecrets,
   readState,
   removeWatchItem,
   saveConfig,
   saveSecrets,
   updateMessage,
+  withStoreLock,
 } from '../lib/store.mjs';
 
 const APP_URI = 'ui://agy-pulse/app.html';
@@ -50,10 +54,15 @@ const SERVER_INFO = {
 function readAppHtml() {
   const overridePath = process.env.AGY_PULSE_APP_HTML?.trim();
   const targetPath = overridePath ? path.resolve(overridePath) : DEFAULT_APP_HTML_PATH;
-  if (!fs.existsSync(targetPath)) {
+  if (path.extname(targetPath).toLowerCase() !== '.html' || !fs.lstatSync(targetPath, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`未找到哈基信使面板 HTML：${targetPath}（请先运行 npm run build:ui）`);
   }
-  return fs.readFileSync(targetPath, 'utf8');
+  const html = fs.readFileSync(targetPath, 'utf8');
+  if (overridePath) {
+    const key = readSecrets(getDataDir()).apiKey;
+    if (key && html.includes(key)) throw new Error('调试面板包含敏感内容。');
+  }
+  return html;
 }
 
 const TOOLS = [
@@ -232,7 +241,7 @@ const TOOLS = [
   },
   {
     name: 'pulse_ui_config',
-    description: '（仅面板调用）保存巡检周期与直聊引擎配置（密钥单独加密/隔离保存，绝不回传明文）。',
+    description: '（仅面板调用）保存巡检周期与直聊引擎配置（密钥单独保存在本机，不回传明文）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -321,6 +330,81 @@ function appResult(text, structuredContent, isError = false) {
   };
 }
 
+function validateToolArgs(name, args) {
+  const tool = TOOLS.find((entry) => entry.name === name);
+  if (!tool) throw new PublicError('未知工具。');
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    throw new PublicError('工具参数必须是对象。');
+  }
+  const { properties, required = [] } = tool.inputSchema;
+  for (const field of required) {
+    if (!Object.hasOwn(args, field)) throw new PublicError(`缺少参数 ${field}。`);
+  }
+  for (const [field, schema] of Object.entries(properties)) {
+    if (!Object.hasOwn(args, field)) continue;
+    const value = args[field];
+    let valid;
+    if (schema.type === 'integer') valid = Number.isSafeInteger(value);
+    else if (schema.type === 'array') valid = Array.isArray(value) && value.every((v) => typeof v === 'string');
+    else valid = typeof value === schema.type;
+    if (!valid || (schema.enum && !schema.enum.includes(value))) {
+      throw new PublicError(`参数 ${field} 的类型或取值无效。`);
+    }
+  }
+  if ((name === 'pulse_watchlist' || name === 'pulse_ui_watchlist') &&
+      ['add', 'remove'].includes(args.action) && !args.repo?.trim()) {
+    throw new PublicError('请填写仓库名。');
+  }
+  if (name === 'pulse_ui_mark' && args.action !== 'markAllRead' && !args.id?.trim()) {
+    throw new PublicError('请提供消息 ID。');
+  }
+  if (name === 'pulse_ui_chat' && !args.text.trim()) throw new PublicError('请输入消息内容。');
+}
+
+function publicToolResult(result, ...keys) {
+  if (typeof result === 'function') return result(keys);
+  if (result.structuredContent) {
+    const data = redactPulseData(result.structuredContent, ...keys);
+    // The UI also consumes the JSON copy in content[0].text.
+    const body = result.content[0].text;
+    return appResult(body.startsWith('{') ? JSON.stringify(data) : redactSecrets(body, ...keys),
+      data, result.isError);
+  }
+  return textResult(redactSecrets(result.content[0].text, ...keys), result.isError);
+}
+
+// Resolve only reserved, stable references. A key rotation cannot redirect an old reference.
+function resolvePresentedIds(dir, ids) {
+  if (!ids.some(isMessageRef)) return ids;
+  const wanted = new Set(ids.filter(isMessageRef));
+  const matches = new Map();
+  for (const message of listMessages(dir, { includeArchived: true }).messages) {
+    const ref = messageRef(message.id);
+    if (!wanted.has(ref)) continue;
+    if (matches.has(ref)) throw new PublicError('消息标识有歧义，原记录已保留。');
+    matches.set(ref, message.id);
+  }
+  if (matches.size !== wanted.size) throw new PublicError('消息引用已失效，请刷新后重试。');
+  return ids.map((id) => matches.get(id) ?? id);
+}
+
+function inboxText(messages, counts, keys) {
+  const lines = [
+    `哈基信使消息流（未读 ${counts.unread} 条 / 总计 ${counts.total} 条，展示最近 ${messages.length} 条）：`, '',
+  ];
+  for (const m of redactPulseData(messages, ...keys)) {
+    const flag = m.kind === 'signal' && !m.read ? '[未读] ' : '';
+    const header = m.title || (m.role === 'user' ? '我的消息' : '信使回复');
+    lines.push(`- **${flag}${header}** (\`${m.id}\` · ${m.source} · ${m.ts})`);
+    if (m.url) lines.push(`  链接: ${m.url}`);
+    if (m.body) {
+      const preview = m.body.replace(/\s+/g, ' ').trim();
+      lines.push(`  摘要: ${preview.length > 180 ? `${preview.slice(0, 179)}…` : preview}`);
+    }
+  }
+  return textResult(lines.join('\n'));
+}
+
 /**
  * 构建供 MCP App 面板消费的安全快照（绝不暴露明文 apiKey 或大体积 seenKeys）。
  */
@@ -337,6 +421,14 @@ function buildUiSnapshot(dataDir, opts = {}) {
   });
 
   const rawState = readState(dataDir);
+  // v0.1.0 could persist arbitrary gh stderr in both of these fields. Return
+  // only a known diagnostic category or a locally formatted count summary.
+  const categories = ['GitHub CLI 超时，已终止子进程。', 'GitHub 认证失败或权限不足。',
+    'GitHub 资源不存在。', '未检测到 gh CLI，请安装后执行 gh auth login。', 'GitHub API 请求失败。'];
+  const lastPollError = rawState.lastPollError ?
+    (categories.find((msg) => rawState.lastPollError.endsWith(msg)) || '上次巡检有异常，可重新巡检查看。') : '';
+  const lastPollSummary = /^巡检 \d+ 个仓库、\d+ 条 Issue，(?:新增 \d+ 条动态|暂无新动态)。$/u.test(rawState.lastPollSummary)
+    ? rawState.lastPollSummary : lastPollError;
   return {
     view,
     filter,
@@ -348,8 +440,8 @@ function buildUiSnapshot(dataDir, opts = {}) {
       initialized: rawState.initialized,
       githubUser: rawState.githubUser,
       lastPollAt: rawState.lastPollAt,
-      lastPollError: rawState.lastPollError,
-      lastPollSummary: rawState.lastPollSummary,
+      lastPollError,
+      lastPollSummary,
       repoLatestRelease: rawState.repoLatestRelease,
     },
   };
@@ -388,8 +480,8 @@ function scheduleAutoPoll(dataDir) {
   const intervalMs = intervalMinutes * 60 * 1000;
 
   autoPollTimer = setInterval(() => {
-    runPollGuarded(dataDir).catch((err) => {
-      process.stderr.write(`[agy-pulse:auto-poll] ${err?.message || err}\n`);
+    runPollGuarded(dataDir).catch(() => {
+      process.stderr.write('[agy-pulse:auto-poll] 巡检失败。\n');
     });
   }, intervalMs);
   autoPollTimer.unref();
@@ -409,8 +501,8 @@ function maybeRunStartupPoll(dataDir) {
 
   if (due) {
     const t = setTimeout(() => {
-      runPollGuarded(dataDir).catch((err) => {
-        process.stderr.write(`[agy-pulse:startup-poll] ${err?.message || err}\n`);
+      runPollGuarded(dataDir).catch(() => {
+        process.stderr.write('[agy-pulse:startup-poll] 巡检失败。\n');
       });
     }, 8000);
     t.unref();
@@ -435,7 +527,7 @@ async function handleToolCall(name, args = {}) {
     if (args.markAllRead) {
       markAllRead(dataDir);
     } else if (Array.isArray(args.markReadIds) && args.markReadIds.length > 0) {
-      markMessagesRead(dataDir, args.markReadIds);
+      withStoreLock(dataDir, () => markMessagesRead(dataDir, resolvePresentedIds(dataDir, args.markReadIds)));
     }
 
     const limit = Number.isFinite(Number(args.limit)) ? Math.max(1, Math.min(50, Number(args.limit))) : 15;
@@ -452,21 +544,7 @@ async function handleToolCall(name, args = {}) {
       );
     }
 
-    const lines = [
-      `哈基信使消息流（未读 ${counts.unread} 条 / 总计 ${counts.total} 条，展示最近 ${messages.length} 条）：`,
-      '',
-    ];
-    for (const m of messages) {
-      const flag = m.kind === 'signal' && !m.read ? '[未读] ' : '';
-      const header = m.title || (m.role === 'user' ? '我的消息' : '信使回复');
-      lines.push(`- **${flag}${header}** (\`${m.id}\` · ${m.source} · ${m.ts})`);
-      if (m.url) lines.push(`  链接: ${m.url}`);
-      if (m.body) {
-        const preview = m.body.replace(/\s+/g, ' ').trim();
-        lines.push(`  摘要: ${preview.length > 180 ? `${preview.slice(0, 179)}…` : preview}`);
-      }
-    }
-    return textResult(lines.join('\n'));
+    return (keys) => inboxText(messages, counts, keys);
   }
 
   if (name === 'pulse_poll') {
@@ -536,7 +614,7 @@ async function handleToolCall(name, args = {}) {
     if (action === 'markAllRead') {
       markAllRead(dataDir);
     } else if (action === 'delete' && id) {
-      deleteMessage(dataDir, id);
+      withStoreLock(dataDir, () => deleteMessage(dataDir, resolvePresentedIds(dataDir, [id])[0]));
     } else if (id) {
       const patchMap = {
         read: { read: true },
@@ -547,7 +625,7 @@ async function handleToolCall(name, args = {}) {
         unarchive: { archived: false },
       };
       if (patchMap[action]) {
-        updateMessage(dataDir, id, patchMap[action]);
+        withStoreLock(dataDir, () => updateMessage(dataDir, resolvePresentedIds(dataDir, [id])[0], patchMap[action]));
       }
     }
     const snap = buildUiSnapshot(dataDir, { filter: args.filter, query: args.query });
@@ -593,12 +671,24 @@ async function handleToolCall(name, args = {}) {
     if (args.rightMarginPx !== undefined) uiPatch.rightMarginPx = Number(args.rightMarginPx);
     if (Object.keys(uiPatch).length > 0) patch.ui = uiPatch;
 
-    saveConfig(dataDir, patch);
-    if (args.clearApiKey) {
-      saveSecrets(dataDir, { apiKey: '' });
-    } else if (typeof args.apiKey === 'string' && args.apiKey.trim()) {
-      saveSecrets(dataDir, { apiKey: args.apiKey.trim() });
-    }
+    withStoreLock(dataDir, () => {
+      if (patch.chat) {
+        const current = readConfig(dataDir).chat;
+        const next = { ...current, ...patch.chat };
+        validateChatSettings(next);
+        const stored = readSecrets(dataDir).apiKey;
+        if ([stored, args.apiKey?.trim()].some((key) => key && (next.baseUrl.includes(key) || next.model.includes(key)))) {
+          throw new PublicError('密钥只应填入 API Key 栏。');
+        }
+        if (next.provider !== 'none' && !args.clearApiKey && !args.apiKey?.trim() &&
+            stored && !readChatCredentials(dataDir, next).apiKey) {
+          throw new PublicError('变更直聊服务地址时，请重新填写 API Key 或先清空旧密钥。');
+        }
+      }
+      saveConfig(dataDir, patch);
+      if (args.clearApiKey) saveSecrets(dataDir, { apiKey: '' });
+      else if (args.apiKey?.trim()) saveSecrets(dataDir, { apiKey: args.apiKey.trim() });
+    });
 
     if (args.autoPollEnabled !== undefined || args.pollIntervalMinutes !== undefined) {
       scheduleAutoPoll(dataDir);
@@ -611,7 +701,7 @@ async function handleToolCall(name, args = {}) {
     const chatRes = await sendPulseChat({
       dataDir,
       userText: args.text,
-      replyToId: args.replyToId || '',
+      replyToId: args.replyToId ? resolvePresentedIds(dataDir, [args.replyToId])[0] : '',
     });
     const snap = buildUiSnapshot(dataDir, { filter: args.filter || 'all', query: args.query || '' });
     const payload = { ...snap, chatResult: chatRes };
@@ -629,7 +719,7 @@ async function handleToolCall(name, args = {}) {
     return appResult(JSON.stringify(testRes), testRes, !testRes.ok);
   }
 
-  return textResult(`未知工具：${name}`, true);
+  throw new PublicError('未知工具。');
 }
 
 /**
@@ -663,8 +753,13 @@ async function handleMessage(msg) {
     }
 
     if (method === 'tools/call') {
-      const result = await handleToolCall(params?.name, params?.arguments || {});
-      return sendResult(id, result);
+      const args = params && Object.hasOwn(params, 'arguments') ? params.arguments : {};
+      validateToolArgs(params?.name, args);
+      const dir = getDataDir();
+      const previous = readSecrets(dir).apiKey;
+      const result = await handleToolCall(params.name, args);
+      const suppliedKey = ['pulse_ui_config', 'pulse_ui_test_chat'].includes(params.name) ? args.apiKey?.trim() : '';
+      return sendResult(id, publicToolResult(result, previous, suppliedKey, readSecrets(dir).apiKey));
     }
 
     if (method === 'resources/list') {
@@ -688,7 +783,7 @@ async function handleMessage(msg) {
     if (method === 'resources/read') {
       const uri = params?.uri;
       if (uri !== APP_URI) {
-        return sendError(id, -32602, `未知资源 URI：${uri || ''}`);
+        return sendError(id, -32602, '未知资源 URI。');
       }
       return sendResult(id, {
         contents: [
@@ -706,39 +801,69 @@ async function handleMessage(msg) {
       });
     }
 
-    return sendError(id, -32601, `Method not found: ${method}`);
+    return sendError(id, -32601, '未知方法。');
   } catch (err) {
     if (method === 'tools/call') {
-      return sendResult(id, textResult(`执行失败：${err?.message || err}`, true));
+      return sendResult(id, textResult(err instanceof PublicError ? err.message : '操作失败，请检查输入、数据目录或服务设置。', true));
     }
-    return sendError(id, -32603, err?.message || String(err));
+    return sendError(id, -32603, method === 'resources/read' ? '面板读取失败，请确认已构建 UI。' : '请求处理失败。');
   }
 }
 
-const bootDataDir = getDataDir();
-ensureStore(bootDataDir);
-scheduleAutoPoll(bootDataDir);
-maybeRunStartupPoll(bootDataDir);
+try {
+  const bootDataDir = getDataDir();
+  ensureStore(bootDataDir);
+  scheduleAutoPoll(bootDataDir);
+  maybeRunStartupPoll(bootDataDir);
+} catch {
+  process.stderr.write('[agy-pulse:mcp] 存储暂不可用，可恢复数据目录后重试。\n');
+}
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  crlfDelay: Infinity,
-});
-
-rl.on('line', (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
+function dispatch(line) {
+  if (!line.trim()) return;
   let parsed;
   try {
-    parsed = JSON.parse(trimmed);
-  } catch (err) {
-    process.stderr.write(`[agy-pulse:mcp] JSON 解析失败: ${err?.message || err}\n`);
-    return;
+    parsed = JSON.parse(line);
+  } catch {
+    return sendError(null, -32700, 'JSON 格式无效。');
   }
-  handleMessage(parsed).catch((err) => {
-    process.stderr.write(`[agy-pulse:mcp] 处理请求异常: ${err?.message || err}\n`);
-    if (parsed?.id !== undefined && parsed?.id !== null) {
-      sendError(parsed.id, -32603, err?.message || String(err));
+  handleMessage(parsed).catch(() => process.stderr.write('[agy-pulse:mcp] 请求处理失败。\n'));
+}
+
+// stdio uses one UTF-8 JSON request per line. Discard an oversized frame
+// through its delimiter so the next request is still aligned.
+const MAX_REQUEST_BYTES = 1024 * 1024;
+let fragments = [];
+let size = 0;
+let discard = false;
+process.stdin.on('data', (chunk) => {
+  let offset = 0;
+  while (offset < chunk.length) {
+    const lf = chunk.indexOf(10, offset);
+    const piece = chunk.subarray(offset, lf < 0 ? chunk.length : lf);
+    if (!discard) {
+      size += piece.length;
+      if (size > MAX_REQUEST_BYTES) {
+        fragments = [];
+        discard = true;
+        sendError(null, -32600, '请求超过 1 MiB 限制。');
+      } else if (piece.length) {
+        fragments.push(piece);
+      }
     }
-  });
+    if (lf < 0) break;
+    if (!discard) dispatch(Buffer.concat(fragments, size).toString('utf8'));
+    fragments = [];
+    size = 0;
+    discard = false;
+    offset = lf + 1;
+  }
+});
+process.stdin.on('end', () => {
+  if (!discard && size) dispatch(Buffer.concat(fragments, size).toString('utf8'));
+  clearInterval(autoPollTimer);
+});
+process.stdin.on('error', () => process.exit(1));
+process.stdout.on('error', (error) => {
+  process.exit(error.code === 'EPIPE' ? 0 : 1);
 });

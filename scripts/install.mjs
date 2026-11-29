@@ -16,31 +16,51 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--target' && argv[i + 1]) {
-      targetDir = path.resolve(argv[++i]);
-    } else if (arg === '--data-dir' && argv[i + 1]) {
-      dataDir = path.resolve(argv[++i]);
+    if (!['--target', '--data-dir'].includes(arg) || !argv[i + 1]?.trim() || argv[i + 1].startsWith('--')) {
+      throw new Error('安装参数无效，请使用 --target 路径 或 --data-dir 路径。');
     }
+    const value = path.resolve(argv[++i]);
+    if (arg === '--target') targetDir = value;
+    else dataDir = value;
   }
   return { targetDir, dataDir };
 }
 
-function copyFileEnsure(src, dst) {
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
-  fs.copyFileSync(src, dst);
+function checkPath(candidate, kind) {
+  const parent = path.dirname(candidate);
+  if (parent !== candidate) checkPath(parent, 'directory');
+  const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+  if (stat && (stat.isSymbolicLink() || !(kind === 'directory' ? stat.isDirectory() : stat.isFile()))) {
+    throw new Error('安装路径包含链接或类型冲突。');
+  }
+  return stat;
 }
 
-function copyDirRecursive(srcDir, dstDir) {
-  fs.mkdirSync(dstDir, { recursive: true });
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    const srcPath = path.join(srcDir, entry.name);
-    const dstPath = path.join(dstDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, dstPath);
-    } else {
-      copyFileEnsure(srcPath, dstPath);
-    }
-  }
+function sourceFiles(relative) {
+  const entry = path.join(REPO_ROOT, relative);
+  checkPath(path.dirname(entry), 'directory');
+  const stat = fs.lstatSync(entry);
+  if (stat.isFile()) return [relative];
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('插件源文件类型无效。');
+  return fs.readdirSync(entry).flatMap((name) => sourceFiles(path.join(relative, name)));
+}
+
+function readObject(file) {
+  if (!checkPath(file, 'file')) return {};
+  const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('安装配置格式无效。');
+  return value;
+}
+
+function section(value) {
+  if (value === undefined) return {};
+  if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('现有安装配置格式无效。');
+  return value;
+}
+
+function within(root, candidate) {
+  const rel = path.relative(root, candidate);
+  return !rel || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
 
 /**
@@ -51,8 +71,15 @@ function copyDirRecursive(srcDir, dstDir) {
  * @returns {string}
  */
 export function formatHookCommand(execPath, relativeScript) {
-  const quotedNode = /\s/.test(execPath) ? `"${execPath}"` : execPath;
-  return `${quotedNode} ${relativeScript}`;
+  function quote(arg) {
+    if (/^[\w./:\\-]+$/.test(arg)) return arg;
+    if (process.platform === 'win32') {
+      if (/["%!\x00-\x1f]/.test(arg)) throw new Error('Hook 命令路径包含不支持的字符。');
+      return `"${arg}"`;
+    }
+    return "'" + arg.replaceAll("'", "'\\''") + "'";
+  }
+  return `${quote(execPath)} ${quote(relativeScript)}`;
 }
 
 /**
@@ -60,75 +87,107 @@ export function formatHookCommand(execPath, relativeScript) {
  * @param {{ targetDir?: string, dataDir?: string }} [opts]
  */
 export function installPlugin(opts = {}) {
-  const targetDir = opts.targetDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-pulse');
-  const dataDir = opts.dataDir || path.join(os.homedir(), '.agy-pulse');
+  const targetDir = path.resolve(opts.targetDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-pulse'));
+  const dataDir = path.resolve(opts.dataDir || path.join(os.homedir(), '.agy-pulse'));
+  checkPath(targetDir, 'directory');
+  checkPath(dataDir, 'directory');
+  if (targetDir === path.parse(targetDir).root || dataDir === path.parse(dataDir).root ||
+      within(targetDir, REPO_ROOT) || within(dataDir, targetDir)) {
+    throw new Error('安装目录与源码、数据目录或磁盘根目录冲突。');
+  }
+  for (const name of ['config.json', 'state.json', 'messages.jsonl', 'secrets.json']) {
+    checkPath(path.join(dataDir, name), 'file');
+  }
 
   const uiHtmlPath = path.join(REPO_ROOT, 'ui', 'pulse.html');
-  if (!fs.existsSync(uiHtmlPath)) {
+  if (!checkPath(uiHtmlPath, 'file')) {
     throw new Error(`未找到构建后的面板 HTML：${uiHtmlPath}（请先执行 npm run build:ui）`);
   }
 
-  fs.mkdirSync(targetDir, { recursive: true });
-
-  copyFileEnsure(path.join(REPO_ROOT, 'plugin.json'), path.join(targetDir, 'plugin.json'));
-  copyFileEnsure(path.join(REPO_ROOT, 'README.md'), path.join(targetDir, 'README.md'));
-  copyFileEnsure(path.join(REPO_ROOT, 'rules', 'AGENTS.md'), path.join(targetDir, 'rules', 'AGENTS.md'));
-  copyDirRecursive(path.join(REPO_ROOT, 'lib'), path.join(targetDir, 'lib'));
-  if (fs.existsSync(path.join(REPO_ROOT, 'assets'))) {
-    copyDirRecursive(path.join(REPO_ROOT, 'assets'), path.join(targetDir, 'assets'));
+  const manifestPath = path.join(targetDir, 'plugin.json');
+  const existingPlugin = checkPath(manifestPath, 'file');
+  if (existingPlugin && readObject(manifestPath).name !== 'agy-pulse') {
+    throw new Error('目标目录属于其他插件。');
   }
-  copyFileEnsure(uiHtmlPath, path.join(targetDir, 'ui', 'pulse.html'));
-
-  for (const scriptName of ['mcp-server.mjs', 'hook-session-start.mjs', 'poll-once.mjs']) {
-    copyFileEnsure(
-      path.join(REPO_ROOT, 'scripts', scriptName),
-      path.join(targetDir, 'scripts', scriptName)
-    );
+  if (!existingPlugin && fs.existsSync(targetDir) && fs.readdirSync(targetDir).length) {
+    throw new Error('请选择空目录或已有的 agy-pulse 插件目录。');
+  }
+  const entries = ['plugin.json', 'README.md', 'rules/AGENTS.md', 'lib', 'ui/pulse.html',
+    'scripts/mcp-server.mjs', 'scripts/hook-session-start.mjs', 'scripts/poll-once.mjs'];
+  if (checkPath(path.join(REPO_ROOT, 'assets'), 'directory')) entries.push('assets');
+  if (entries.some((entry) => within(path.join(REPO_ROOT, entry), targetDir))) {
+    throw new Error('目标目录位于要复制的源文件树内。');
+  }
+  const files = entries.flatMap(sourceFiles);
+  for (const relative of files) {
+    checkPath(path.join(REPO_ROOT, relative), 'file');
+    const destination = path.join(targetDir, relative);
+    if (within(dataDir, destination) || (checkPath(destination, 'file') && !existingPlugin)) {
+      throw new Error('安装会覆盖其他目录的文件，请选择专用插件目录。');
+    }
   }
 
   const mcpServerPath = path.join(targetDir, 'scripts', 'mcp-server.mjs');
+  const mcpPath = path.join(targetDir, 'mcp_config.json');
+  const hooksPath = path.join(targetDir, 'hooks.json');
+  const previous = readObject(mcpPath);
+  const previousServers = section(previous.mcpServers);
+  const ownServer = section(previousServers['agy-pulse']);
+  const ownTools = { ...section(ownServer.tools) };
+  for (const name of ['pulse_open', 'pulse_inbox', 'pulse_poll', 'pulse_watchlist']) {
+    ownTools[name] = { ...section(ownTools[name]), eager: true };
+  }
   const mcpConfig = {
+    ...previous,
     mcpServers: {
+      ...previousServers,
       'agy-pulse': {
+        ...ownServer,
         command: process.execPath,
         args: [mcpServerPath],
         env: {
+          ...section(ownServer.env),
           AGY_PULSE_HOME: dataDir,
         },
-        tools: {
-          pulse_open: { eager: true },
-          pulse_inbox: { eager: true },
-          pulse_poll: { eager: true },
-          pulse_watchlist: { eager: true },
-        },
+        tools: ownTools,
       },
     },
   };
-  atomicWriteFile(path.join(targetDir, 'mcp_config.json'), JSON.stringify(mcpConfig, null, 2) + '\n');
-
+  const previousHooks = readObject(hooksPath);
+  const ownHooks = section(previousHooks['agy-pulse']);
+  const previousStart = ownHooks.SessionStart ?? [];
+  if (!Array.isArray(previousStart)) throw new Error('现有 SessionStart 格式无效。');
+  const startCommand = formatHookCommand(process.execPath, 'scripts/hook-session-start.mjs');
+  const isStartCommand = (entry) => entry?.type === 'command' && typeof entry.command === 'string' &&
+    /(?:^|\s)scripts\/hook-session-start\.mjs$/.test(entry.command);
+  const startEntry = { type: 'command', command: startCommand, timeout: 10 };
+  const startHooks = previousStart.map((entry) => isStartCommand(entry) ? { ...entry, ...startEntry } : entry);
+  if (!previousStart.some(isStartCommand)) startHooks.push(startEntry);
   const hooksConfig = {
+    ...previousHooks,
     'agy-pulse': {
-      SessionStart: [
-        {
-          type: 'command',
-          command: formatHookCommand(process.execPath, 'scripts/hook-session-start.mjs'),
-          timeout: 10,
-        },
-      ],
+      ...ownHooks,
+      SessionStart: startHooks,
     },
   };
-  atomicWriteFile(path.join(targetDir, 'hooks.json'), JSON.stringify(hooksConfig, null, 2) + '\n');
-
   ensureStore(dataDir);
+  for (const relative of files) {
+    atomicWriteFile(path.join(targetDir, relative), fs.readFileSync(path.join(REPO_ROOT, relative)));
+  }
+  atomicWriteFile(mcpPath, JSON.stringify(mcpConfig, null, 2) + '\n');
+  atomicWriteFile(hooksPath, JSON.stringify(hooksConfig, null, 2) + '\n');
 
   return { targetDir, dataDir, mcpServerPath };
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const { targetDir, dataDir } = parseArgs(process.argv.slice(2));
-  const res = installPlugin({ targetDir, dataDir });
-  console.log(`已安装 agy-pulse（哈基信使）到: ${res.targetDir}`);
-  console.log(`哈基信使数据目录已就绪（未覆盖已有配置/密钥）: ${res.dataDir}`);
-  console.log('可在 Antigravity 左侧栏「插件 -> 哈基信使」或右侧「+」菜单打开永久消息流面板。');
+  try {
+    const { targetDir, dataDir } = parseArgs(process.argv.slice(2));
+    const res = installPlugin({ targetDir, dataDir });
+    console.log(`已安装 agy-pulse（哈基信使）到: ${res.targetDir}`);
+  } catch {
+    console.error('安装未完成，请检查安装参数、目录归属、配置 JSON 和已构建的面板。');
+    process.exitCode = 1;
+  }
 }

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { sendPulseChat } from '../lib/chat.mjs';
 import { runPulsePoll } from '../lib/collectors/index.mjs';
@@ -389,12 +389,23 @@ test('7. SessionStart Hook：无未读时 0 注入，有未读时注入极薄路
   }
 });
 
-test('8. MCP Server 异步 stdio 往返测试（含工具、面板资源与密钥脱敏）', async () => {
+function panelForTest(t, tempDir) {
+  const published = path.join(REPO_ROOT, 'ui', 'pulse.html');
+  if (fs.existsSync(published)) return published;
+  t.diagnostic('源码包缺少 ui/pulse.html，使用临时 HTML 夹具验证资源传输。');
+  const stub = path.join(tempDir, 'pulse-fixture.html');
+  fs.writeFileSync(stub, '<!doctype html><meta charset="utf-8"><title>哈基信使离线测试夹具</title>');
+  return stub;
+}
+
+test('8. MCP Server 异步 stdio 往返测试（含工具、面板资源与密钥脱敏）', async t => {
   const dir = makeTempDir();
+  const html = panelForTest(t, dir);
   const child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
     env: {
       ...process.env,
       AGY_PULSE_HOME: dir,
+      AGY_PULSE_APP_HTML: html,
       AGY_PULSE_NO_STARTUP_POLL: '1',
     },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -477,11 +488,34 @@ test('8. MCP Server 异步 stdio 往返测试（含工具、面板资源与密�
   }
 });
 
-test('9. installPlugin 安装脚本：文件完整性与 mcp_config/hooks 生成校验', () => {
+test('9. installPlugin 安装脚本：文件完整性与 mcp_config/hooks 生成校验', async t => {
   const targetDir = makeTempDir('agy-pulse-inst-');
   const dataDir = makeTempDir('agy-pulse-data-');
   try {
-    const res = installPlugin({ targetDir, dataDir });
+    let runInstaller = installPlugin;
+    const publishedLogo = path.join(REPO_ROOT, 'assets', 'logo.png');
+    if (!fs.existsSync(path.join(REPO_ROOT, 'ui', 'pulse.html')) || !fs.existsSync(publishedLogo)) {
+      const source = makeTempDir('agy-pulse-source-');
+      t.after(() => fs.rmSync(source, { recursive: true, force: true }));
+      t.diagnostic('使用临时源包验证真实安装脚本的复制与配置生成；缺失发行资源使用测试夹具。');
+      for (const name of ['lib', 'scripts', 'README.md', 'plugin.json', 'rules']) {
+        fs.cpSync(path.join(REPO_ROOT, name), path.join(source, name), { recursive: true });
+      }
+      fs.mkdirSync(path.join(source, 'ui'));
+      fs.copyFileSync(panelForTest(t, source), path.join(source, 'ui', 'pulse.html'));
+      const assets = path.join(source, 'assets');
+      fs.mkdirSync(assets);
+      const logo = path.join(assets, 'logo.png');
+      if (fs.existsSync(publishedLogo)) fs.copyFileSync(publishedLogo, logo);
+      else {
+        t.diagnostic('缺少 assets/logo.png，使用临时 1×1 PNG 检查安装文件复制。');
+        fs.writeFileSync(logo, Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6lkAAAAASUVORK5CYII=',
+          'base64'));
+      }
+      ({ installPlugin: runInstaller } = await import(pathToFileURL(path.join(source, 'scripts', 'install.mjs')).href));
+    }
+    const res = runInstaller({ targetDir, dataDir });
     assert.ok(fs.existsSync(path.join(res.targetDir, 'plugin.json')));
     assert.ok(fs.existsSync(path.join(res.targetDir, 'assets', 'logo.png')));
     assert.ok(fs.existsSync(path.join(res.targetDir, 'ui', 'pulse.html')));

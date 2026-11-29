@@ -13,7 +13,7 @@
     "github"
   ],
   "scripts": {
-    "test": "node --test test/all.test.mjs",
+    "test": "node --test",
     "build:ui": "node scripts/build-ui.mjs",
     "install:plugin": "node scripts/install.mjs",
     "poll": "node scripts/poll-once.mjs"

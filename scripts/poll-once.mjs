@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { runPulsePoll } from '../lib/collectors/index.mjs';
-import { getDataDir } from '../lib/store.mjs';
+import { getDataDir, readSecrets } from '../lib/store.mjs';
+import { redactSecrets } from '../lib/redact.mjs';
 
 async function main() {
   const dataDir = getDataDir();
-  console.log(`[哈基信使] 开始执行零 Token 巡检，数据目录：${dataDir}`);
-  const res = await runPulsePoll(dataDir);
+  console.log('[哈基信使] 开始执行零 Token 巡检。');
+  const key = readSecrets(dataDir).apiKey;
+  const res = redactSecrets(await runPulsePoll(dataDir), key, readSecrets(dataDir).apiKey);
   if (!res.ok) {
     console.error(`[哈基信使] 巡检失败：${res.error}`);
     process.exitCode = 1;
@@ -27,7 +29,7 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('[agy-pulse:poll]', err);
+main().catch(() => {
+  console.error('[agy-pulse:poll] 巡检失败，请检查本地数据目录和 gh 设置。');
   process.exit(1);
 });
