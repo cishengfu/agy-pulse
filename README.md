@@ -1,6 +1,14 @@
-# 哈基信使 · AGY Pulse
-
-Antigravity 六号位家族插件：**零 Token 主动情报巡检 + 永久侧边栏消息流 + 双模对话**。
+<div align="center">
+  <img src="./assets/logo.png" width="140" alt="哈基信使 · AGY Pulse" />
+  <h1>哈基信使 · AGY Pulse</h1>
+  <p>Antigravity 六号位家族插件：零 Token 主动情报巡检、永久侧边栏消息流与双模对话</p>
+  <p>
+    <img src="https://img.shields.io/badge/version-v0.1.0-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
+    <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
+    <img src="https://img.shields.io/badge/collector-zero%20token-purple?style=flat-square" alt="zero-token" />
+  </p>
+</div>
 
 灵感来自「主动型后台个人助理（dot）」的体验，但专为本地 IDE 与低额度消耗而重新设计：底层由**零 LLM Token 的确定性采集器**静默盯梢外部动态并沉淀到统一时间线；只有当你点开侧边栏看消息、发给主会话深聊或启用可选轻量直聊 API 时，才按需触发 AI 能力。
 
@@ -30,11 +38,21 @@ Antigravity 六号位家族插件：**零 Token 主动情报巡检 + 永久侧�
 
 ## 安装与开发命令
 
+> 🤖 **懒人一键安装**：直接把下面这句话发给 Antigravity，让 Agent 替你克隆、验测并装好：
+> ```text
+> 请帮我把 https://github.com/cishengfu/agy-pulse 克隆到本地，先跑完 node --test test/all.test.mjs 确认全绿，再运行 node scripts/install.mjs 完成安装（仓库已内置构建好的 ui/pulse.html，无需额外 npm install）。
+> ```
+
 ```bash
-npm install
-npm run build:ui
-npm test
-npm run install:plugin
+git clone https://github.com/cishengfu/agy-pulse.git
+cd agy-pulse
+
+# 仅修改前端源码并重新构建面板时才需要（仓库已内置预打包 ui/pulse.html）
+npm install && npm run build:ui
+
+# 运行全量单元测试与安装到 ~/.gemini/config/plugins/agy-pulse
+node --test test/all.test.mjs
+node scripts/install.mjs
 ```
 
 手动执行一次零 Token 巡检：
@@ -50,14 +68,18 @@ npm run poll
 - `rss`：长尾兴趣雷达（动画官网、作品连载、技术博客 RSS，撞上节点时唤醒）
 - `local`：本机工作区 Git 未推送改动、版本更新与定时复查哨兵
 
-## Antigravity 开源插件家族与联动
+## 🐱 哈基开源插件家族与联动
 
-- [`agy-ctx-guard`](https://github.com/cishengfu/agy-ctx-guard)：哈基的上下文哨兵 · 上下文保护与无缝续接守卫（自动检测并协同 `agy-memory` 提示收口）
-- [`farsight`](https://github.com/cishengfu/farsight)：哈基的远视主义 · 小步快跑但先看终局的架构协作约束
-- [`agy-memory`](https://github.com/cishengfu/agy-memory)：哈基秘书 · 跨工作区长期记忆、跨区主题双链与清醒梦体检（向本项目直聊提供只读背景摘要）
-- [`agy-pocket`](https://github.com/cishengfu/agy-pocket)：随身哈基米 · U 盘端到端加密便携随身包与借机清痕还原（支持打包同步家族插件配置与数据）
-- [`agy-scratchpad`](https://github.com/cishengfu/agy-scratchpad)：哈基随笔 · 零 Hook 侧边栏灵感暂存本与影子置顶小抄（支持接收本项目情报转存，并向本项目直聊提供非影子条目只读摘要）
-- [`agy-pulse`](https://github.com/cishengfu/agy-pulse)：哈基信使 · 零 Token 主动情报巡检、永久侧边栏消息流与双模对话（**本项目**）
+六款插件全部采用「毛绒简笔白猫」视觉与独立数据目录，**零侵入可单独安装**，组合使用时按需自动联动：
+
+| 插件 | 仓库 | 核心定位 | 家族联动亮点 |
+| :--- | :--- | :--- | :--- |
+| **哈基秘书** | [`agy-memory`](https://github.com/cishengfu/agy-memory) | 跨工作区长期记忆、主题 `[[双链]]`、清醒梦体检与多端分片同步 | 记忆核心中枢：与随笔条件联动防走歪，为信使直聊提供只读摘要，被随身哈基米全量加密带走 |
+| **随身哈基米** | [`agy-pocket`](https://github.com/cishengfu/agy-pocket) | U 盘 AES-256-GCM 加密随身包、永久换机与借机零残留清痕还原 | 统一打包同步全家族插件、记忆库、随笔本与哨兵配置，并支持借机增量归巢合并 |
+| **哈基随笔** | [`agy-scratchpad`](https://github.com/cishengfu/agy-scratchpad) | 零 Hook 侧边栏双栏 Markdown 暂存本与影子置顶常驻小抄 | 与哈基秘书条件性双写并只读探测墓碑自动清理，接收哈基信使一键转存情报 |
+| **哈基信使（当前项目）** | [`agy-pulse`](https://github.com/cishengfu/agy-pulse) | 零 Token GitHub 主动情报巡检、永久侧边栏消息流与双模对话 | 消息流不占主会话上下文；直聊可只读参考记忆与随笔摘要（跳过影子小抄），支持一键转存随笔 |
+| **哈基的上下文哨兵** | [`agy-ctx-guard`](https://github.com/cishengfu/agy-ctx-guard) | 零依赖黄金舒适区双标尺 Token 水位监控与三档防降智提醒 | 高水位时自动探测本机是否安装哈基秘书，提示收口沉淀并无缝新开会话交接 |
+| **哈基的远视主义** | [`farsight`](https://github.com/cishengfu/farsight) | 轻量全局架构协作规则：先看终局、小步快跑、低成本顺手留门 | 配合哈基秘书沉淀架构决定，用哈基随笔承接显式标出的「暂缓项与预留门」 |
 
 ## License
 
