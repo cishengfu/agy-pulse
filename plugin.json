@@ -1,0 +1,13 @@
+{
+  "name": "agy-pulse",
+  "displayName": "哈基信使",
+  "version": "0.1.0",
+  "logo": "assets/logo.png",
+  "description": "哈基信使（AGY Pulse）：Antigravity 零 Token 主动情报巡检与永久侧边栏消息流插件，支持 GitHub Release/Issue 追更、极薄未读路标及双模对话（主会话深聊 + 可选轻量 API 原地直聊）。",
+  "suggestedPrompts": [
+    "打开哈基信使面板查看最新动态",
+    "让哈基信使立刻执行一次零 Token 巡检",
+    "帮我把某个 GitHub 仓库加入哈基信使追更清单",
+    "看看哈基信使最近收到了哪些未读情报"
+  ]
+}

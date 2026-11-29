@@ -1,0 +1,25 @@
+{
+  "name": "agy-pulse",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "哈基信使（AGY Pulse）：Antigravity 零 Token 主动情报巡检与永久侧边栏消息流插件，支持双模对话（主会话深聊 + 可选轻量 API 原地直聊）",
+  "keywords": [
+    "antigravity",
+    "mcp",
+    "mcp-apps",
+    "pulse",
+    "notifier",
+    "github"
+  ],
+  "scripts": {
+    "test": "node --test test/all.test.mjs",
+    "build:ui": "node scripts/build-ui.mjs",
+    "install:plugin": "node scripts/install.mjs",
+    "poll": "node scripts/poll-once.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "esbuild": "^0.28.2"
+  }
+}

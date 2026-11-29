@@ -1,0 +1,1221 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps';
+
+const FILTER_TABS = [
+  { id: 'all', label: '全部' },
+  { id: 'unread', label: '未读' },
+  { id: 'signals', label: '仅情报' },
+  { id: 'pinned', label: '置顶' },
+  { id: 'archived', label: '已归档' },
+];
+
+const state = {
+  view: 'feed',
+  filter: 'all',
+  query: '',
+  messages: [],
+  counts: { total: 0, unread: 0, signals: 0, pinned: 0, archived: 0 },
+  config: null,
+  pollState: null,
+  loading: true,
+  polling: false,
+  sending: false,
+  testingChat: false,
+  canSendMessage: false,
+  canOpenLinks: false,
+  hydratedFromToolResult: false,
+  replyToId: '',
+  draftText: '',
+  watchRepoInput: '',
+  watchNoteInput: '',
+  settingsForm: null,
+  testResultMsg: '',
+  toast: '',
+  toastTimer: null,
+  shouldScrollBottom: true,
+  _lastRenderedView: '',
+  layoutOpen: false,
+  layoutMode: 'margins',
+  expandedIds: new Set(),
+  layout: {
+    contentWidthPercent: 100,
+    leftMarginPx: 0,
+    rightMarginPx: 0,
+  },
+};
+
+const app = new App({ name: 'agy-pulse', version: '0.1.0' }, {});
+
+function escapeHtml(raw) {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatLightMarkdown(raw) {
+  const escaped = escapeHtml(raw);
+  return escaped
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br />');
+}
+
+function formatShortTime(raw) {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return String(raw).slice(0, 16);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function showToast(msg) {
+  state.toast = msg;
+  if (state.toastTimer) clearTimeout(state.toastTimer);
+  renderToast();
+  state.toastTimer = setTimeout(() => {
+    state.toast = '';
+    renderToast();
+  }, 2600);
+}
+
+function applyHostCtx(ctx) {
+  if (!ctx) return;
+  if (ctx.theme) {
+    applyDocumentTheme(ctx.theme);
+    document.documentElement.setAttribute('data-theme', ctx.theme);
+  }
+  if (ctx.styles?.variables) {
+    applyHostStyleVariables(ctx.styles.variables);
+  }
+}
+
+function extractPayload(res) {
+  if (!res) return null;
+  if (res.structuredContent && typeof res.structuredContent === 'object') {
+    return res.structuredContent;
+  }
+  const text = res.content?.[0]?.text;
+  if (typeof text === 'string' && text.trim().startsWith('{')) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function applyLayoutVars() {
+  const pct = Math.max(55, Math.min(100, Number(state.layout?.contentWidthPercent) || 100));
+  const leftPx = Math.max(0, Math.min(280, Number(state.layout?.leftMarginPx) || 0));
+  const rightPx = Math.max(0, Math.min(280, Number(state.layout?.rightMarginPx) || 0));
+  const isCenter = state.layoutMode === 'center';
+  const hasCanvas = isCenter ? pct < 100 : leftPx > 0 || rightPx > 0;
+
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty('--pulse-width-pct', isCenter ? `${pct}%` : '100%');
+  rootStyle.setProperty('--pulse-left-gap', isCenter ? '0px' : `${leftPx}px`);
+  rootStyle.setProperty('--pulse-right-gap', isCenter ? '0px' : `${rightPx}px`);
+  rootStyle.setProperty('--pulse-frame-border', hasCanvas ? 'var(--bd-2)' : 'transparent');
+
+  const stageEl = document.getElementById('content-stage');
+  if (stageEl) {
+    stageEl.classList.toggle('has-canvas', hasCanvas);
+  }
+}
+
+function syncSettingsFormFromConfig(config) {
+  if (!config) return;
+  state.settingsForm = {
+    autoPollEnabled: config.autoPollEnabled !== false,
+    pollIntervalMinutes: Number(config.pollIntervalMinutes) || 60,
+    provider: config.chat?.provider || 'none',
+    baseUrl: config.chat?.baseUrl || '',
+    model: config.chat?.model || '',
+    includeMemoryContext: config.chat?.includeMemoryContext !== false,
+    apiKeyInput: '',
+    hasApiKey: Boolean(config.chat?.hasApiKey),
+    apiKeyHint: config.chat?.apiKeyHint || '',
+  };
+}
+
+function applySnapshot(payload, opts = {}) {
+  if (!payload || typeof payload !== 'object') return;
+  if (Array.isArray(payload.messages)) state.messages = payload.messages;
+  if (payload.counts) state.counts = payload.counts;
+  if (payload.config) {
+    state.config = payload.config;
+    if (payload.config.ui) {
+      const pct = Number(payload.config.ui.contentWidthPercent) || 100;
+      const leftPx = Number(payload.config.ui.leftMarginPx) || 0;
+      const rightPx = Number(payload.config.ui.rightMarginPx) || 0;
+      state.layout = {
+        contentWidthPercent: pct,
+        leftMarginPx: leftPx,
+        rightMarginPx: rightPx,
+      };
+      state.layoutMode = pct < 100 && leftPx === 0 && rightPx === 0 ? 'center' : 'margins';
+      applyLayoutVars();
+    }
+    if (!state.settingsForm || opts.syncSettings) {
+      syncSettingsFormFromConfig(payload.config);
+    }
+  }
+  if (payload.state) state.pollState = payload.state;
+  if (opts.acceptView && payload.view) state.view = payload.view;
+  if (opts.acceptFilter && payload.filter) state.filter = payload.filter;
+  if (opts.acceptQuery && typeof payload.query === 'string') state.query = payload.query;
+  state.loading = false;
+  render();
+}
+
+async function callAppTool(name, args = {}) {
+  const res = await app.callServerTool({ name, arguments: args });
+  const payload = extractPayload(res);
+  if (res?.isError && !payload) {
+    throw new Error(res.content?.[0]?.text || '操作失败');
+  }
+  return { res, payload };
+}
+
+async function refreshSnapshot() {
+  const { payload } = await callAppTool('pulse_ui_snapshot', {
+    filter: state.filter,
+    query: state.query,
+  });
+  applySnapshot(payload, { syncSettings: state.view !== 'settings' });
+}
+
+async function saveLayoutPrefs() {
+  try {
+    const isCenter = state.layoutMode === 'center';
+    const { payload } = await callAppTool('pulse_ui_config', {
+      view: state.view,
+      contentWidthPercent: isCenter ? state.layout.contentWidthPercent : 100,
+      leftMarginPx: isCenter ? 0 : state.layout.leftMarginPx,
+      rightMarginPx: isCenter ? 0 : state.layout.rightMarginPx,
+    });
+    if (payload?.config) {
+      state.config = payload.config;
+    }
+  } catch (err) {
+    showToast(err?.message || '保存版面宽度失败');
+  }
+}
+
+async function handlePollNow() {
+  if (state.polling) return;
+  state.polling = true;
+  render();
+  try {
+    const { payload } = await callAppTool('pulse_ui_poll', {
+      filter: state.filter,
+      query: state.query,
+    });
+    state.shouldScrollBottom = true;
+    applySnapshot(payload);
+    if (payload?.pollResult?.ok) {
+      showToast(payload.pollResult.summary || '巡检完成');
+    } else {
+      showToast(payload?.pollResult?.error || '巡检失败');
+    }
+  } catch (err) {
+    showToast(err?.message || '巡检请求失败');
+  } finally {
+    state.polling = false;
+    render();
+  }
+}
+
+async function handleMarkAction(action, id = '') {
+  try {
+    const { payload } = await callAppTool('pulse_ui_mark', {
+      action,
+      id,
+      filter: state.filter,
+      query: state.query,
+    });
+    applySnapshot(payload);
+    if (action === 'markAllRead') showToast('已全部标为已读');
+  } catch (err) {
+    showToast(err?.message || '更新状态失败');
+  }
+}
+
+async function handleSendChat() {
+  const text = state.draftText.trim();
+  if (!text || state.sending) return;
+  state.sending = true;
+  render();
+  try {
+    const { payload } = await callAppTool('pulse_ui_chat', {
+      text,
+      replyToId: state.replyToId,
+      filter: state.filter,
+      query: state.query,
+    });
+    state.draftText = '';
+    state.replyToId = '';
+    state.shouldScrollBottom = true;
+    applySnapshot(payload);
+    if (payload?.chatResult?.mode === 'note-only' && payload.chatResult.hint) {
+      showToast('已记录备忘（可在设置开启直聊 API）');
+    }
+  } catch (err) {
+    showToast(err?.message || '发送失败');
+  } finally {
+    state.sending = false;
+    render();
+  }
+}
+
+async function handleOpenUrl(url) {
+  if (!url) return;
+  try {
+    if (state.canOpenLinks) {
+      await app.openLink({ url });
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  } catch {
+    showToast('无法在宿主外打开链接');
+  }
+}
+
+async function handleHandOffToSession(msg, mode) {
+  if (!state.canSendMessage) {
+    showToast('当前全屏视图不支持直接向对话发消息，请在右侧分屏使用');
+    return;
+  }
+  const snippet = (msg.body || '').replace(/\s+/g, ' ').trim().slice(0, 320);
+  const prompt =
+    mode === 'scratchpad'
+      ? `请帮我把这条哈基信使情报整理后记入哈基随笔（调用 scratchpad_add）：\n标题：${msg.title || '信使情报'}\n链接：${msg.url || '无'}\n摘要：${snippet}`
+      : `请帮我深入核查或跟进这条哈基信使情报：\n标题：${msg.title || '信使情报'}\n来源：${msg.source}\n链接：${msg.url || '无'}\n正文摘要：${snippet}`;
+
+  try {
+    await app.sendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: prompt }],
+    });
+    if (!msg.read && msg.kind === 'signal') {
+      await handleMarkAction('read', msg.id);
+    }
+    showToast(mode === 'scratchpad' ? '已发给当前对话转存随笔' : '已转交当前对话展开深聊');
+  } catch (err) {
+    showToast(err?.message || '发送给主会话失败');
+  }
+}
+
+function sourceBadgeLabel(msg) {
+  if (msg.source === 'github-release') return { label: 'GitHub Release', shortLabel: '新版', cls: '' };
+  if (msg.source === 'github-issue') return { label: 'Issue 动态', shortLabel: '回复', cls: 'issue' };
+  return { label: msg.source || '动态', shortLabel: '动态', cls: '' };
+}
+
+function buildConversationalBrief(msg) {
+  if (msg.meta?.brief && typeof msg.meta.brief === 'string' && msg.meta.brief.trim()) {
+    return msg.meta.brief.trim();
+  }
+
+  const cleanLines = String(msg.body || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l &&
+        !l.startsWith('发布时间：') &&
+        !l.startsWith('回复者：') &&
+        !l.startsWith('关闭时间：') &&
+        !l.startsWith('来源：') &&
+        !l.startsWith('提示：')
+    );
+  const firstSnippet = (cleanLines[0] || '')
+    .replace(/^#+\s*/, '')
+    .replace(/^[-*+]\s+/, '')
+    .replace(/[*_`]+/g, '')
+    .trim();
+  const shortSnippet = firstSnippet.length > 56 ? `${firstSnippet.slice(0, 55).trimEnd()}…` : firstSnippet;
+
+  if (msg.source === 'github-release') {
+    const repo = msg.meta?.repo || '开源仓库';
+    const tag = msg.meta?.tag || '';
+    const linked = (msg.body || '').includes('因你曾参与') ? '（因你之前参与过该仓库 Issue，顺手替你核查的）' : '';
+    return `**${repo}** 刚发布了新版 **${tag}**${shortSnippet ? `，主要提到「${shortSnippet}」` : ''}。${linked}`;
+  }
+
+  if (msg.source === 'github-issue') {
+    const repo = msg.meta?.repo || '';
+    const num = msg.meta?.issueNumber ? `#${msg.meta.issueNumber}` : '';
+    const author = msg.meta?.author ? `@${msg.meta.author}` : '';
+    const cleanedTitle = String(msg.title || '')
+      .replace(/^【Issue [^】]+】[^：:]+[：:]\s*/, '')
+      .trim();
+    const shortTitle = cleanedTitle.length > 26 ? `${cleanedTitle.slice(0, 25)}…` : cleanedTitle;
+    if (msg.meta?.issueState === 'closed' && !author) {
+      return `你参与的 **${repo} ${num}**（「${shortTitle}」）已变为关闭状态，可以点开确认是否修复。`;
+    }
+    return `${author || '维护者'} 刚回复了你在 **${repo} ${num}** 提的「${shortTitle}」${shortSnippet ? `：“${shortSnippet}”` : '。'}`;
+  }
+
+  return `**${msg.title || '新动态'}**${shortSnippet ? ` — ${shortSnippet}` : ''}`;
+}
+
+function renderToast() {
+  const existing = document.getElementById('pulse-toast');
+  if (!state.toast) {
+    if (existing) existing.remove();
+    return;
+  }
+  const el = existing || document.createElement('div');
+  el.id = 'pulse-toast';
+  el.className = 'toast';
+  el.textContent = state.toast;
+  if (!existing) document.body.appendChild(el);
+}
+
+function activeLayoutPreset() {
+  const pct = Number(state.layout.contentWidthPercent) || 100;
+  const left = Number(state.layout.leftMarginPx) || 0;
+  const right = Number(state.layout.rightMarginPx) || 0;
+  if (state.layoutMode === 'center' && pct === 78 && left === 0 && right === 0) return 'center';
+  if (state.layoutMode === 'margins') {
+    if (left === 0 && right === 0) return 'full';
+    if (left === 0 && right === 175) return 'avoid-pet';
+    if (left === 48 && right === 175) return 'balanced-avoid';
+  }
+  return '';
+}
+
+function hasCustomLayoutActive() {
+  return state.layoutMode === 'center'
+    ? state.layout.contentWidthPercent < 100
+    : state.layout.leftMarginPx > 0 || state.layout.rightMarginPx > 0;
+}
+
+function renderLayoutControls() {
+  const pct = state.layout.contentWidthPercent;
+  const leftPx = state.layout.leftMarginPx;
+  const rightPx = state.layout.rightMarginPx;
+  const preset = activeLayoutPreset();
+  const isMargins = state.layoutMode !== 'center';
+
+  const slidersHtml = isMargins
+    ? `
+      <div class="slider-row">
+        <div class="slider-label">
+          <span>左侧留白</span>
+          <span class="slider-val" data-layout-val="left">${leftPx}px</span>
+        </div>
+        <input class="range-input" type="range" min="0" max="260" step="5" value="${leftPx}" data-layout-range="left" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-label">
+          <span>右侧留白（避让挂件）</span>
+          <span class="slider-val" data-layout-val="right">${rightPx}px</span>
+        </div>
+        <input class="range-input" type="range" min="0" max="280" step="5" value="${rightPx}" data-layout-range="right" />
+      </div>
+    `
+    : `
+      <div class="slider-row">
+        <div class="slider-label">
+          <span>内容栏宽度（对称居中）</span>
+          <span class="slider-val" data-layout-val="width">${pct}%</span>
+        </div>
+        <input class="range-input" type="range" min="55" max="100" step="1" value="${pct}" data-layout-range="width" />
+      </div>
+    `;
+
+  return `
+    <div class="chip-row">
+      <button class="preset-chip ${preset === 'full' ? 'active' : ''}" data-layout-preset="full">铺满</button>
+      <button class="preset-chip ${preset === 'center' ? 'active' : ''}" data-layout-preset="center">居中阅读 (78%)</button>
+      <button class="preset-chip ${preset === 'avoid-pet' ? 'active' : ''}" data-layout-preset="avoid-pet">右避挂件 (175px)</button>
+      <button class="preset-chip ${preset === 'balanced-avoid' ? 'active' : ''}" data-layout-preset="balanced-avoid">微居中+避挂件</button>
+    </div>
+    <div class="mode-switch">
+      <button class="mode-btn ${isMargins ? 'active' : ''}" data-layout-mode="margins">自由左右留白</button>
+      <button class="mode-btn ${!isMargins ? 'active' : ''}" data-layout-mode="center">对称居中缩放</button>
+    </div>
+    ${slidersHtml}
+    <div class="section-sub" style="font-size:11px;">顶栏始终铺满不被挤压；窄分屏（≤580px）自动回退铺满 · 松手自动保存</div>
+  `;
+}
+
+function renderLayoutPopover() {
+  if (!state.layoutOpen) return '';
+  return `
+    <div class="layout-popover" id="layout-popover">
+      <div class="layout-pop-head">
+        <strong style="font-size:12.5px;">面板阅读宽度与避让</strong>
+        <button class="btn btn-sm btn-ghost" id="btn-close-layout">✕</button>
+      </div>
+      ${renderLayoutControls()}
+    </div>
+  `;
+}
+
+function renderTopbar() {
+  const unread = state.counts?.unread || 0;
+  const lastPoll = state.pollState?.lastPollAt ? `上次巡检 ${formatShortTime(state.pollState.lastPollAt)}` : '尚未巡检';
+  const hasCustomLayout = hasCustomLayoutActive();
+  return `
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-title">哈基信使</span>
+        ${unread > 0 ? `<span class="badge badge-unread">${unread} 未读</span>` : '<span class="badge badge-ok">已清空</span>'}
+      </div>
+      <div class="tabs">
+        <button class="tab-btn ${state.view === 'feed' ? 'active' : ''}" data-nav="feed">消息流</button>
+        <button class="tab-btn ${state.view === 'watchlist' ? 'active' : ''}" data-nav="watchlist">追踪清单</button>
+        <button class="tab-btn ${state.view === 'settings' ? 'active' : ''}" data-nav="settings">设置</button>
+      </div>
+      <div class="topbar-right">
+        <span class="poll-meta" title="${escapeHtml(state.pollState?.lastPollSummary || '')}">${escapeHtml(lastPoll)}</span>
+        <button class="btn btn-sm ${state.layoutOpen || hasCustomLayout ? 'btn-active' : ''}" id="btn-toggle-layout" title="调节面板显示宽度与右侧留白">↔ 版面</button>
+        <button class="btn btn-sm" id="btn-poll-now" ${state.polling ? 'disabled' : ''}>
+          <span class="${state.polling ? 'spin' : ''}">↻</span>
+          <span>${state.polling ? '巡检中…' : '立即巡检'}</span>
+        </button>
+      </div>
+    </header>
+  `;
+}
+
+function renderFeedView() {
+  const msgMap = new Map(state.messages.map((m) => [m.id, m]));
+  const filterBar = `
+    <div class="toolbar">
+      <div class="filter-pills">
+        ${FILTER_TABS.map(
+          (t) =>
+            `<button class="pill ${state.filter === t.id ? 'active' : ''}" data-filter="${t.id}">${t.label}</button>`
+        ).join('')}
+      </div>
+      <div class="toolbar-actions">
+        <input class="search-input" id="input-search" type="search" placeholder="搜索仓库/标题/内容…" value="${escapeHtml(state.query)}" />
+        ${state.counts.unread > 0 ? '<button class="btn btn-sm" id="btn-mark-all-read">全部已读</button>' : ''}
+      </div>
+    </div>
+  `;
+
+  let timelineHtml = '';
+  if (state.loading) {
+    timelineHtml = '<div class="empty-state"><div class="empty-title">正在读取哈基信使时间线…</div></div>';
+  } else if (state.messages.length === 0) {
+    const ghUser = state.pollState?.githubUser;
+    timelineHtml = `
+      <div class="empty-state">
+        <div class="empty-title">当前视图还没有消息</div>
+        <div class="empty-desc">
+          ${ghUser ? `已识别 GitHub 账号 @${escapeHtml(ghUser)}。` : ''}点击上方「立即巡检」即可零 Token 抓取你的外部 Issue 动态和追踪仓库新版 Release；也可以先去追踪清单加几个常用开源项目。
+        </div>
+        <div class="empty-actions">
+          <button class="btn btn-primary" id="btn-empty-poll" ${state.polling ? 'disabled' : ''}>立即执行首次巡检</button>
+          <button class="btn" data-nav="watchlist">管理追踪清单</button>
+        </div>
+      </div>
+    `;
+  } else {
+    timelineHtml = state.messages
+      .map((m) => {
+        if (m.kind === 'signal') {
+          const badge = sourceBadgeLabel(m);
+          const isUnread = !m.read && !m.archived;
+          const isExpanded = state.expandedIds.has(m.id);
+
+          if (!isExpanded) {
+            const brief = buildConversationalBrief(m);
+            const repoInBrief = m.meta?.repo && brief.toLowerCase().includes(m.meta.repo.toLowerCase());
+            return `
+              <article class="msg-row is-left is-signal" data-msg-id="${escapeHtml(m.id)}">
+                <div class="signal-bubble ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}" data-toggle-expand="${escapeHtml(m.id)}">
+                  <div class="bubble-top">
+                    <div class="card-tags">
+                      ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
+                      <span class="source-chip ${badge.cls}">${escapeHtml(badge.shortLabel)}</span>
+                      ${m.meta?.repo && !repoInBrief ? `<span class="badge badge-neutral">${escapeHtml(m.meta.repo)}</span>` : ''}
+                      ${m.pinned ? '<span class="badge badge-neutral">置顶</span>' : ''}
+                    </div>
+                    <span class="card-time">${escapeHtml(formatShortTime(m.ts))}</span>
+                  </div>
+                  <div class="bubble-brief">${formatLightMarkdown(brief)}</div>
+                  <div class="bubble-foot">
+                    <span>点击展开详细资料 ▾</span>
+                    <button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>
+                  </div>
+                </div>
+              </article>
+            `;
+          }
+
+          return `
+            <article class="msg-row is-left is-signal" data-msg-id="${escapeHtml(m.id)}">
+              <div class="signal-card is-expanded ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}">
+                <div class="card-head is-collapsible" data-toggle-expand="${escapeHtml(m.id)}" title="点击头部收起为短气泡">
+                  <div class="card-tags">
+                    ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
+                    <span class="source-chip ${badge.cls}">${escapeHtml(badge.label)}</span>
+                    ${m.meta?.repo ? `<span class="badge badge-neutral">${escapeHtml(m.meta.repo)}</span>` : ''}
+                    ${m.pinned ? '<span class="badge badge-neutral">置顶</span>' : ''}
+                  </div>
+                  <div class="card-tags">
+                    <span class="card-time">${escapeHtml(formatShortTime(m.ts))}</span>
+                    <button class="btn btn-sm btn-ghost" data-toggle-expand="${escapeHtml(m.id)}">收起 ▴</button>
+                  </div>
+                </div>
+                <div class="card-title">${escapeHtml(m.title)}</div>
+                <div class="card-body">${formatLightMarkdown(m.body)}</div>
+                <div class="card-actions">
+                  ${m.url ? `<button class="btn btn-sm" data-open-url="${escapeHtml(m.url)}">打开链接 ↗</button>` : ''}
+                  <button class="btn btn-sm" data-reply-id="${escapeHtml(m.id)}">引用回复</button>
+                  ${
+                    state.canSendMessage
+                      ? `<button class="btn btn-sm" data-handoff-chat="${escapeHtml(m.id)}">展开深聊</button>
+                         <button class="btn btn-sm" data-handoff-scratch="${escapeHtml(m.id)}">转存随笔</button>`
+                      : ''
+                  }
+                  <button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>
+                  <button class="btn btn-sm btn-ghost" data-mark-action="${m.pinned ? 'unpin' : 'pin'}" data-id="${escapeHtml(m.id)}">${m.pinned ? '取消置顶' : '置顶'}</button>
+                  <button class="btn btn-sm btn-ghost" data-mark-action="${m.archived ? 'unarchive' : 'archive'}" data-id="${escapeHtml(m.id)}">${m.archived ? '恢复' : '归档'}</button>
+                </div>
+              </div>
+            </article>
+          `;
+        }
+
+        const isUser = m.role === 'user';
+        const refMsg = m.replyToId ? msgMap.get(m.replyToId) : null;
+        const refTitle = refMsg ? refMsg.title || refMsg.body.slice(0, 32) : '';
+        return `
+          <div class="msg-row ${isUser ? 'is-right' : 'is-left'}" data-msg-id="${escapeHtml(m.id)}">
+            <div class="chat-bubble ${isUser ? 'user' : 'assistant'}">
+              ${refTitle ? `<div class="quote-ref">回复：${escapeHtml(refTitle)}</div>` : ''}
+              <div>${formatLightMarkdown(m.body)}</div>
+            </div>
+            <div class="bubble-meta">
+              <span>${isUser ? '我' : `哈基信使${m.meta?.model ? ` · ${escapeHtml(m.meta.model)}` : ''}`}</span>
+              <span>${escapeHtml(formatShortTime(m.ts))}</span>
+              <button class="btn btn-sm btn-danger" data-mark-action="delete" data-id="${escapeHtml(m.id)}">删</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  const replyTarget = state.replyToId ? msgMap.get(state.replyToId) : null;
+  const chatEnabled = state.config?.chat?.provider && state.config.chat.provider !== 'none' && state.config.chat.hasApiKey;
+  const modeHint = chatEnabled
+    ? `直聊已就绪：${state.config.chat.provider}${state.config.chat.model ? ` (${state.config.chat.model})` : ''}`
+    : state.canSendMessage
+      ? '未配直聊 Key：发送仅记入备忘；点击卡片「展开深聊」可零成本发给当前主会话'
+      : '未配直聊 Key：发送仅记入备忘（全屏侧边栏不支持主会话跳转，可去设置开启直聊 API）';
+
+  const composerHtml = `
+    <footer class="composer">
+      ${
+        replyTarget
+          ? `<div class="reply-banner">
+              <span>正在引用：${escapeHtml(replyTarget.title || replyTarget.body.slice(0, 48))}</span>
+              <button class="btn btn-sm btn-ghost" id="btn-clear-reply">✕</button>
+            </div>`
+          : ''
+      }
+      <div class="composer-box">
+        <textarea class="composer-input" id="input-chat" rows="1" placeholder="${chatEnabled ? '和哈基信使原地聊两句… (Enter 发送，Shift+Enter 换行)' : '记一句备忘，或去设置开启直聊 API…'}">${escapeHtml(state.draftText)}</textarea>
+      </div>
+      <div class="composer-foot">
+        <button class="btn btn-primary btn-sm" id="btn-send-chat" ${state.sending ? 'disabled' : ''}>${state.sending ? '发送中…' : '发送'}</button>
+        <button class="link-btn" data-nav="settings">直聊设置</button>
+        <span class="composer-hint">${escapeHtml(modeHint)}</span>
+      </div>
+    </footer>
+  `;
+
+  return `${filterBar}<main class="main-scroll" id="timeline-scroll">${timelineHtml}</main>${composerHtml}`;
+}
+
+function renderWatchlistView() {
+  const cfg = state.config || { watchlist: [], github: {} };
+  const latestMap = state.pollState?.repoLatestRelease || {};
+  const gh = cfg.github || {};
+
+  return `
+    <main class="main-scroll">
+      <section class="panel-section">
+        <h3 class="section-title">添加 GitHub 追更仓库（零 Token）</h3>
+        <p class="section-sub">支持输入 <code>owner/repo</code> 或直接粘贴完整 GitHub 仓库链接，自动追踪最新 Release。</p>
+        <div class="form-row">
+          <div class="field">
+            <input class="input" id="watch-repo-input" placeholder="例如：owner/repo 或 https://github.com/..." value="${escapeHtml(state.watchRepoInput)}" />
+          </div>
+          <div class="field">
+            <input class="input" id="watch-note-input" placeholder="可选备注（如：主力开发工具）" value="${escapeHtml(state.watchNoteInput)}" />
+          </div>
+          <button class="btn btn-primary" id="btn-watch-add">加入追更</button>
+        </div>
+        <div class="watch-list">
+          ${
+            cfg.watchlist.length === 0
+              ? '<div class="section-sub">暂无手动添加的仓库。</div>'
+              : cfg.watchlist
+                  .map((w) => {
+                    const latest = latestMap[w.repo.toLowerCase()] || '';
+                    return `
+                      <div class="watch-item">
+                        <div>
+                          <div class="watch-repo">${escapeHtml(w.repo)} ${latest ? `<span class="badge badge-neutral">${escapeHtml(latest)}</span>` : ''}</div>
+                          ${w.note ? `<div class="watch-note">${escapeHtml(w.note)}</div>` : ''}
+                        </div>
+                        <button class="btn btn-sm btn-danger" data-watch-remove="${escapeHtml(w.repo)}">移除</button>
+                      </div>
+                    `;
+                  })
+                  .join('')
+          }
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <h3 class="section-title">自动追踪我的 GitHub Issue 与关联新版</h3>
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-auto-issues" ${gh.autoDiscoverMyIssues !== false ? 'checked' : ''} />
+          <span>自动扫描我近期提过或参与的外部仓库 Issue 新回复 / 关闭状态，并顺带核查对应仓库近 60 天新版 Release</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-own-repo-issues" ${gh.includeOwnRepoIssues ? 'checked' : ''} />
+          <span>同时包含我自己名下仓库的 Issue（默认关闭，仅聚焦外部开源项目反馈）</span>
+        </label>
+        <div class="form-row">
+          <div class="field" style="max-width: 220px;">
+            <label>Issue 回溯窗口</label>
+            <select class="select" id="sel-lookback-days">
+              <option value="30" ${Number(gh.myIssueLookbackDays) === 30 ? 'selected' : ''}>最近 30 天</option>
+              <option value="90" ${Number(gh.myIssueLookbackDays || 90) === 90 ? 'selected' : ''}>最近 90 天（推荐）</option>
+              <option value="180" ${Number(gh.myIssueLookbackDays) === 180 ? 'selected' : ''}>最近 180 天</option>
+            </select>
+          </div>
+          <div class="field" style="justify-content: flex-end;">
+            <span class="section-sub">当前识别账号：${state.pollState?.githubUser ? `@${escapeHtml(state.pollState.githubUser)}` : '待首次巡检自动识别'}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <h3 class="section-title">后续可扩展信号源（已预留采集器槽位）</h3>
+        <p class="section-sub">当前 V1 已打通 GitHub 零 Token 追更；后续可按需零返工接入：</p>
+        <div class="chip-row">
+          <span class="badge badge-neutral">Gmail 安全/授权与通知哨兵（预留）</span>
+          <span class="badge badge-neutral">动画/游戏官网长尾 RSS 雷达（预留）</span>
+          <span class="badge badge-neutral">本机工作区 Git 未推改动哨兵（预留）</span>
+        </div>
+      </section>
+    </main>
+  `;
+}
+
+function renderSettingsView() {
+  const f = state.settingsForm || {
+    autoPollEnabled: true,
+    pollIntervalMinutes: 60,
+    provider: 'none',
+    baseUrl: '',
+    model: '',
+    includeMemoryContext: true,
+    apiKeyInput: '',
+    hasApiKey: false,
+    apiKeyHint: '',
+  };
+
+  return `
+    <main class="main-scroll">
+      <section class="panel-section">
+        <h3 class="section-title">面板阅读宽度与右侧留白</h3>
+        <p class="section-sub">自由调节居中阅读宽度或单独向右缩进，避让桌面/侧栏右下角挂件；设置将永久保存。</p>
+        ${renderLayoutControls()}
+      </section>
+
+      <section class="panel-section">
+        <h3 class="section-title">零 Token 后台巡检设置</h3>
+        <label class="checkbox-row">
+          <input type="checkbox" id="set-auto-poll" ${f.autoPollEnabled ? 'checked' : ''} />
+          <span>启用进程内后台静默巡检（不消耗任何大模型 Token）</span>
+        </label>
+        <div class="field" style="max-width: 240px;">
+          <label>巡检周期</label>
+          <select class="select" id="set-poll-interval">
+            <option value="15" ${f.pollIntervalMinutes === 15 ? 'selected' : ''}>每 15 分钟</option>
+            <option value="30" ${f.pollIntervalMinutes === 30 ? 'selected' : ''}>每 30 分钟</option>
+            <option value="60" ${f.pollIntervalMinutes === 60 ? 'selected' : ''}>每 60 分钟（推荐）</option>
+            <option value="180" ${f.pollIntervalMinutes === 180 ? 'selected' : ''}>每 3 小时</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <h3 class="section-title">侧边栏原地直聊引擎（可选）</h3>
+        <p class="section-sub">不配置也能完整使用消息流与「展开深聊」；填入 Gemini 或 OpenAI 兼容 Key 后，可直接在底部输入框与哈基信使原地对话。</p>
+        <div class="form-row">
+          <div class="field">
+            <label>协议类型</label>
+            <select class="select" id="set-provider">
+              <option value="none" ${f.provider === 'none' ? 'selected' : ''}>关闭（仅备忘 / 转交主会话）</option>
+              <option value="gemini" ${f.provider === 'gemini' ? 'selected' : ''}>Google Gemini API</option>
+              <option value="openai" ${f.provider === 'openai' ? 'selected' : ''}>OpenAI 兼容 API（含中转/Pro API 额度）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>模型名称</label>
+            <input class="input" id="set-model" placeholder="${f.provider === 'gemini' ? '默认 gemini-2.5-flash' : '默认 gpt-4o-mini'}" value="${escapeHtml(f.model)}" />
+          </div>
+        </div>
+        <div class="chip-row">
+          <button class="preset-chip" data-preset-provider="gemini" data-preset-model="gemini-2.5-flash">gemini-2.5-flash</button>
+          <button class="preset-chip" data-preset-provider="openai" data-preset-model="gpt-4o-mini">gpt-4o-mini</button>
+          <button class="preset-chip" data-preset-provider="openai" data-preset-model="gpt-5-mini">gpt-5-mini</button>
+        </div>
+        <div class="field">
+          <label>自定义 Base URL（留空使用官方默认地址）</label>
+          <input class="input" id="set-base-url" placeholder="${f.provider === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta' : 'https://api.openai.com/v1'}" value="${escapeHtml(f.baseUrl)}" />
+        </div>
+        <div class="field">
+          <label>API Key ${f.hasApiKey ? `（已在本机保存：${escapeHtml(f.apiKeyHint)}，留空则保持不变）` : '（尚未设置）'}</label>
+          <div class="form-row">
+            <input class="input" id="set-api-key" type="password" placeholder="粘贴新的 API Key…" value="${escapeHtml(f.apiKeyInput)}" style="flex:1;" />
+            ${f.hasApiKey ? '<button class="btn btn-danger" id="btn-clear-key">清空密钥</button>' : ''}
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="set-include-context" ${f.includeMemoryContext ? 'checked' : ''} />
+          <span>直聊时附带哈基秘书与哈基随笔的脱敏只读摘要（严格跳过影子置顶小抄）</span>
+        </label>
+        <div class="form-row">
+          <button class="btn btn-primary" id="btn-save-settings">保存设置</button>
+          <button class="btn" id="btn-test-chat" ${state.testingChat ? 'disabled' : ''}>${state.testingChat ? '测试中…' : '测试连通性'}</button>
+        </div>
+        ${state.testResultMsg ? `<div class="section-sub">${escapeHtml(state.testResultMsg)}</div>` : ''}
+        <div class="section-sub">隐私承诺：API Key 仅独立保存在本机 <code>~/.agy-pulse/secrets.json</code>，绝不写入配置快照或暴露给 AI 工具。</div>
+      </section>
+    </main>
+  `;
+}
+
+function render() {
+  const root = document.getElementById('app');
+  if (!root) return;
+
+  const prevScroller = root.querySelector('.main-scroll');
+  const prevScrollTop = prevScroller && state._lastRenderedView === state.view ? prevScroller.scrollTop : null;
+
+  let bodyHtml = '';
+  if (state.view === 'watchlist') bodyHtml = renderWatchlistView();
+  else if (state.view === 'settings') bodyHtml = renderSettingsView();
+  else bodyHtml = renderFeedView();
+
+  root.innerHTML = `<div class="app-frame">${renderTopbar()}<div class="content-stage" id="content-stage"><div class="content-shell">${bodyHtml}</div></div></div>${renderLayoutPopover()}`;
+  applyLayoutVars();
+  bindEvents();
+
+  state._lastRenderedView = state.view;
+  const nextScroller = root.querySelector('.main-scroll');
+  if (state.view === 'feed' && state.shouldScrollBottom) {
+    if (nextScroller) {
+      nextScroller.scrollTop = nextScroller.scrollHeight;
+    }
+    state.shouldScrollBottom = false;
+  } else if (prevScrollTop !== null && nextScroller) {
+    nextScroller.scrollTop = prevScrollTop;
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-nav');
+      if (target && target !== state.view) {
+        state.view = target;
+        if (target === 'settings' && state.config) {
+          syncSettingsFormFromConfig(state.config);
+        }
+        render();
+      }
+    });
+  });
+
+  document.getElementById('btn-poll-now')?.addEventListener('click', handlePollNow);
+  document.getElementById('btn-toggle-layout')?.addEventListener('click', () => {
+    state.layoutOpen = !state.layoutOpen;
+    render();
+  });
+  document.getElementById('btn-close-layout')?.addEventListener('click', () => {
+    state.layoutOpen = false;
+    render();
+  });
+
+  document.querySelectorAll('[data-layout-preset]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const preset = btn.getAttribute('data-layout-preset');
+      if (preset === 'full') {
+        state.layoutMode = 'margins';
+        state.layout = { contentWidthPercent: 100, leftMarginPx: 0, rightMarginPx: 0 };
+      } else if (preset === 'center') {
+        state.layoutMode = 'center';
+        state.layout = { contentWidthPercent: 78, leftMarginPx: 0, rightMarginPx: 0 };
+      } else if (preset === 'avoid-pet') {
+        state.layoutMode = 'margins';
+        state.layout = { contentWidthPercent: 100, leftMarginPx: 0, rightMarginPx: 175 };
+      } else if (preset === 'balanced-avoid') {
+        state.layoutMode = 'margins';
+        state.layout = { contentWidthPercent: 100, leftMarginPx: 48, rightMarginPx: 175 };
+      }
+      applyLayoutVars();
+      render();
+      await saveLayoutPrefs();
+    });
+  });
+
+  document.querySelectorAll('[data-layout-mode]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const mode = btn.getAttribute('data-layout-mode');
+      if (!mode || mode === state.layoutMode) return;
+      state.layoutMode = mode;
+      if (mode === 'center') {
+        state.layout.leftMarginPx = 0;
+        state.layout.rightMarginPx = 0;
+        if (state.layout.contentWidthPercent >= 100) {
+          state.layout.contentWidthPercent = 78;
+        }
+      } else {
+        state.layout.contentWidthPercent = 100;
+      }
+      applyLayoutVars();
+      render();
+      await saveLayoutPrefs();
+    });
+  });
+
+  document.querySelectorAll('[data-layout-range]').forEach((inputEl) => {
+    inputEl.addEventListener('input', (e) => {
+      const kind = inputEl.getAttribute('data-layout-range');
+      const val = Number(e.target.value);
+      if (kind === 'width') {
+        state.layoutMode = 'center';
+        state.layout.contentWidthPercent = val;
+        document.querySelectorAll('[data-layout-val="width"]').forEach((el) => { el.textContent = `${val}%`; });
+        document.querySelectorAll('[data-layout-range="width"]').forEach((el) => { if (el !== e.target) el.value = String(val); });
+      } else if (kind === 'left') {
+        state.layoutMode = 'margins';
+        state.layout.leftMarginPx = val;
+        document.querySelectorAll('[data-layout-val="left"]').forEach((el) => { el.textContent = `${val}px`; });
+        document.querySelectorAll('[data-layout-range="left"]').forEach((el) => { if (el !== e.target) el.value = String(val); });
+      } else if (kind === 'right') {
+        state.layoutMode = 'margins';
+        state.layout.rightMarginPx = val;
+        document.querySelectorAll('[data-layout-val="right"]').forEach((el) => { el.textContent = `${val}px`; });
+        document.querySelectorAll('[data-layout-range="right"]').forEach((el) => { if (el !== e.target) el.value = String(val); });
+      }
+      applyLayoutVars();
+    });
+    inputEl.addEventListener('change', async () => {
+      const btn = document.getElementById('btn-toggle-layout');
+      if (btn) {
+        btn.classList.toggle('btn-active', state.layoutOpen || hasCustomLayoutActive());
+      }
+      await saveLayoutPrefs();
+    });
+  });
+  document.getElementById('btn-empty-poll')?.addEventListener('click', handlePollNow);
+  document.getElementById('btn-mark-all-read')?.addEventListener('click', () => handleMarkAction('markAllRead'));
+
+  document.querySelectorAll('[data-filter]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      state.filter = btn.getAttribute('data-filter') || 'all';
+      state.shouldScrollBottom = true;
+      await refreshSnapshot();
+    });
+  });
+
+  const searchInput = document.getElementById('input-search');
+  if (searchInput) {
+    searchInput.addEventListener('input', (e) => {
+      state.query = e.target.value;
+    });
+    searchInput.addEventListener('keydown', async (e) => {
+      if (e.key === 'Enter') {
+        await refreshSnapshot();
+      }
+    });
+  }
+
+  document.querySelectorAll('[data-open-url]').forEach((btn) => {
+    btn.addEventListener('click', () => handleOpenUrl(btn.getAttribute('data-open-url')));
+  });
+
+  document.querySelectorAll('[data-reply-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.replyToId = btn.getAttribute('data-reply-id') || '';
+      render();
+      document.getElementById('input-chat')?.focus();
+    });
+  });
+
+  document.querySelectorAll('[data-handoff-chat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-handoff-chat');
+      const msg = state.messages.find((m) => m.id === id);
+      if (msg) handleHandOffToSession(msg, 'chat');
+    });
+  });
+
+  document.querySelectorAll('[data-handoff-scratch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-handoff-scratch');
+      const msg = state.messages.find((m) => m.id === id);
+      if (msg) handleHandOffToSession(msg, 'scratchpad');
+    });
+  });
+
+  document.querySelectorAll('[data-toggle-expand]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = el.getAttribute('data-toggle-expand');
+      if (!id) return;
+      if (state.expandedIds.has(id)) state.expandedIds.delete(id);
+      else state.expandedIds.add(id);
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-mark-action]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const action = btn.getAttribute('data-mark-action');
+      const id = btn.getAttribute('data-id') || '';
+      if (action) handleMarkAction(action, id);
+    });
+  });
+
+  document.getElementById('btn-clear-reply')?.addEventListener('click', () => {
+    state.replyToId = '';
+    render();
+  });
+
+  const chatInput = document.getElementById('input-chat');
+  if (chatInput) {
+    chatInput.addEventListener('input', (e) => {
+      state.draftText = e.target.value;
+    });
+    chatInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        handleSendChat();
+      }
+    });
+  }
+  document.getElementById('btn-send-chat')?.addEventListener('click', handleSendChat);
+
+  // Watchlist 事件
+  const watchRepoEl = document.getElementById('watch-repo-input');
+  const watchNoteEl = document.getElementById('watch-note-input');
+  watchRepoEl?.addEventListener('input', (e) => { state.watchRepoInput = e.target.value; });
+  watchNoteEl?.addEventListener('input', (e) => { state.watchNoteInput = e.target.value; });
+
+  document.getElementById('btn-watch-add')?.addEventListener('click', async () => {
+    const repo = state.watchRepoInput.trim();
+    if (!repo) {
+      showToast('请输入 owner/repo 或 GitHub 链接');
+      return;
+    }
+    try {
+      const { payload } = await callAppTool('pulse_ui_watchlist', {
+        action: 'add',
+        repo,
+        note: state.watchNoteInput.trim(),
+      });
+      state.watchRepoInput = '';
+      state.watchNoteInput = '';
+      applySnapshot(payload);
+      showToast('已加入追踪清单');
+    } catch (err) {
+      showToast(err?.message || '添加失败');
+    }
+  });
+
+  document.querySelectorAll('[data-watch-remove]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const repo = btn.getAttribute('data-watch-remove');
+      const { payload } = await callAppTool('pulse_ui_watchlist', { action: 'remove', repo });
+      applySnapshot(payload);
+      showToast(`已移除 ${repo}`);
+    });
+  });
+
+  const saveGithubWatchOpts = async () => {
+    const autoDiscoverMyIssues = Boolean(document.getElementById('chk-auto-issues')?.checked);
+    const includeOwnRepoIssues = Boolean(document.getElementById('chk-own-repo-issues')?.checked);
+    const myIssueLookbackDays = Number(document.getElementById('sel-lookback-days')?.value || 90);
+    const { payload } = await callAppTool('pulse_ui_watchlist', {
+      action: 'toggleGithub',
+      autoDiscoverMyIssues,
+      includeOwnRepoIssues,
+      myIssueLookbackDays,
+    });
+    applySnapshot(payload);
+    showToast('已更新 GitHub 追踪设置');
+  };
+  document.getElementById('chk-auto-issues')?.addEventListener('change', saveGithubWatchOpts);
+  document.getElementById('chk-own-repo-issues')?.addEventListener('change', saveGithubWatchOpts);
+  document.getElementById('sel-lookback-days')?.addEventListener('change', saveGithubWatchOpts);
+
+  // Settings 事件
+  const readSettingsInputs = () => {
+    if (!state.settingsForm) return;
+    state.settingsForm.autoPollEnabled = Boolean(document.getElementById('set-auto-poll')?.checked);
+    state.settingsForm.pollIntervalMinutes = Number(document.getElementById('set-poll-interval')?.value || 60);
+    state.settingsForm.provider = document.getElementById('set-provider')?.value || 'none';
+    state.settingsForm.model = document.getElementById('set-model')?.value || '';
+    state.settingsForm.baseUrl = document.getElementById('set-base-url')?.value || '';
+    state.settingsForm.apiKeyInput = document.getElementById('set-api-key')?.value || '';
+    state.settingsForm.includeMemoryContext = Boolean(document.getElementById('set-include-context')?.checked);
+  };
+
+  ['set-auto-poll', 'set-poll-interval', 'set-provider', 'set-model', 'set-base-url', 'set-api-key', 'set-include-context'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', () => {
+      readSettingsInputs();
+      if (id === 'set-provider') render();
+    });
+  });
+
+  document.querySelectorAll('[data-preset-provider]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      readSettingsInputs();
+      if (!state.settingsForm) return;
+      state.settingsForm.provider = btn.getAttribute('data-preset-provider') || 'none';
+      state.settingsForm.model = btn.getAttribute('data-preset-model') || '';
+      render();
+    });
+  });
+
+  document.getElementById('btn-save-settings')?.addEventListener('click', async () => {
+    readSettingsInputs();
+    const f = state.settingsForm;
+    if (!f) return;
+    const { payload } = await callAppTool('pulse_ui_config', {
+      autoPollEnabled: f.autoPollEnabled,
+      pollIntervalMinutes: f.pollIntervalMinutes,
+      provider: f.provider,
+      baseUrl: f.baseUrl.trim(),
+      model: f.model.trim(),
+      includeMemoryContext: f.includeMemoryContext,
+      ...(f.apiKeyInput.trim() ? { apiKey: f.apiKeyInput.trim() } : {}),
+    });
+    applySnapshot(payload, { syncSettings: true });
+    showToast('设置已保存');
+  });
+
+  document.getElementById('btn-clear-key')?.addEventListener('click', async () => {
+    const { payload } = await callAppTool('pulse_ui_config', { clearApiKey: true });
+    applySnapshot(payload, { syncSettings: true });
+    showToast('已清空本机 API Key');
+  });
+
+  document.getElementById('btn-test-chat')?.addEventListener('click', async () => {
+    readSettingsInputs();
+    const f = state.settingsForm;
+    if (!f) return;
+    state.testingChat = true;
+    state.testResultMsg = '';
+    render();
+    try {
+      const { payload } = await callAppTool('pulse_ui_test_chat', {
+        provider: f.provider,
+        baseUrl: f.baseUrl.trim(),
+        model: f.model.trim(),
+        apiKey: f.apiKeyInput.trim(),
+      });
+      state.testResultMsg = payload?.message || '测试完成';
+      showToast(payload?.ok ? '连通测试成功' : state.testResultMsg);
+    } catch (err) {
+      state.testResultMsg = err?.message || '连通测试失败';
+      showToast(state.testResultMsg);
+    } finally {
+      state.testingChat = false;
+      render();
+    }
+  });
+}
+
+async function boot() {
+  app.ontoolinput = () => {
+    // 等待 toolresult 注入初始快照
+  };
+  app.ontoolresult = (result) => {
+    const payload = extractPayload(result);
+    if (payload) {
+      state.hydratedFromToolResult = true;
+      state.shouldScrollBottom = true;
+      applySnapshot(payload, {
+        acceptView: true,
+        acceptFilter: true,
+        acceptQuery: true,
+        syncSettings: true,
+      });
+    }
+  };
+  app.onhostcontextchanged = (ctx) => {
+    applyHostCtx(ctx);
+  };
+
+  // 全局仅注册一次：点击弹窗外部或按 Esc 自动收起「↔ 版面」悬浮窗
+  document.addEventListener('pointerdown', (e) => {
+    if (!state.layoutOpen) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest('#layout-popover') || target?.closest('#btn-toggle-layout')) return;
+    state.layoutOpen = false;
+    render();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.layoutOpen) {
+      state.layoutOpen = false;
+      render();
+    }
+  });
+
+  render();
+  await app.connect();
+
+  const ctx = app.getHostContext();
+  applyHostCtx(ctx);
+  const caps = app.getHostCapabilities() || {};
+  state.canSendMessage = Boolean(caps.message);
+  state.canOpenLinks = Boolean(caps.openLinks);
+
+  setTimeout(() => {
+    if (!state.hydratedFromToolResult) {
+      refreshSnapshot().catch((err) => {
+        state.loading = false;
+        showToast(err?.message || '加载失败');
+        render();
+      });
+    } else {
+      render();
+    }
+  }, 350);
+}
+
+boot().catch((err) => {
+  state.loading = false;
+  render();
+  showToast(err?.message || '面板初始化失败');
+});
