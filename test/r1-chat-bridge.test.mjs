@@ -123,24 +123,29 @@ test('HTTP 等待及正文读取均受同一超时约束，取消后可再次请
   assert.equal((await testChatConnection({ ...testArgs, fetchImpl: async () => success('OK') })).ok, true);
 });
 
-test('外部上下文只采集根内普通文件，跳过目录链接和多重链接文件', t => {
+test('外部上下文兼容 Junction 链接与硬链接普通文件，并跳过普通路径外的文件', t => {
   const dir = fixture(t);
   const memoryDir = path.join(dir, 'memory');
   const scratchpadDir = path.join(dir, 'scratch');
   const other = path.join(dir, 'elsewhere');
   for (const folder of [memoryDir, scratchpadDir, other]) fs.mkdirSync(folder);
   fs.writeFileSync(path.join(memoryDir, 'projects.md'), '- local-project');
-  fs.writeFileSync(path.join(other, 'private.md'), 'out-of-scope-marker');
-  fs.linkSync(path.join(other, 'private.md'), path.join(memoryDir, 'preferences.md'));
-  fs.writeFileSync(path.join(other, 'note.md'), '---\ntitle: out-of-scope-note\n---\n');
-  fs.symlinkSync(other, path.join(scratchpadDir, 'notes'), 'junction');
+  fs.writeFileSync(path.join(other, 'preferences.md'), '- cloud-pref');
+  fs.linkSync(path.join(other, 'preferences.md'), path.join(memoryDir, 'preferences.md'));
+  fs.writeFileSync(path.join(other, 'note.md'), '---\ntitle: synced-note\n---\n');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(other, path.join(scratchpadDir, 'notes'), linkType);
+
   const summary = buildReadOnlyContextSummary({ memoryDir, scratchpadDir });
   assert.match(summary, /local-project/);
-  assert.doesNotMatch(summary, /out-of-scope/);
+  assert.match(summary, /cloud-pref/);
+  assert.match(summary, /synced-note/);
+
   const linkedRoot = path.join(dir, 'linked-memory');
-  fs.writeFileSync(path.join(other, 'projects.md'), 'linked-root-marker');
-  fs.symlinkSync(other, linkedRoot, 'junction');
-  assert.equal(buildReadOnlyContextSummary({ memoryDir: linkedRoot, scratchpadDir }), '');
+  fs.writeFileSync(path.join(other, 'projects.md'), '- linked-root-project');
+  fs.symlinkSync(other, linkedRoot, linkType);
+  const linkedSummary = buildReadOnlyContextSummary({ memoryDir: linkedRoot, scratchpadDir });
+  assert.match(linkedSummary, /linked-root-project/);
 });
 
 test('不同隐私标记与陈旧 JSON 回退均不会暴露影子标题，旧格式可读', t => {

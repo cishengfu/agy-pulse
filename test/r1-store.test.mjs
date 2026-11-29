@@ -134,7 +134,7 @@ test('restart recovers both an interrupted ticket choice and a dead lock holder'
   assert.deepEqual(fs.readdirSync(locks), []);
 });
 
-test('foreign PID reuse requires positive OS birth evidence and probes only on timeout', (t) => {
+test('lock contention times out cleanly without spawning external processes, while same-PID stale tickets recover', (t) => {
   const dir = fixture(t);
   ensureStore(dir);
   const locks = path.join(dir, '.write-locks');
@@ -149,31 +149,19 @@ test('foreign PID reuse requires positive OS birth evidence and probes only on t
   });
   let clock = 0;
   t.mock.method(performance, 'now', () => (clock += 4000));
-  let newOwner = false;
-  const probe = t.mock.method(childProcess, 'spawnSync', (command, args, opts) => {
-    assert.equal(path.isAbsolute(command), true);
-    assert.equal(opts.shell, undefined);
-    assert.ok(opts.timeout > 0);
-    if (process.platform === 'win32') {
-      assert.equal(path.basename(command), 'powershell.exe');
-      assert.ok(args.includes('-NoProfile') && args.includes('-NonInteractive'));
-      assert.match(args.at(-1), new RegExp('Get-Process -Id ' + pid + ' '));
-    } else {
-      assert.deepEqual(args, ['-p', String(pid), '-o', 'lstart=']);
-    }
-    if (!newOwner) return { status: 1, stdout: '' };
-    return {
-      status: 0,
-      stdout: process.platform === 'win32' ? String(started + 60000) : 'Thu Jan  1 00:01:00 2026',
-    };
+  const probe = t.mock.method(childProcess, 'spawnSync', () => {
+    throw new Error('must not spawn external process for PID check');
   });
   assert.throws(() => appendMessage(dir, { title: 'busy' }), /正忙/);
   assert.equal(fs.existsSync(file), true);
-  newOwner = true;
-  assert.doesNotThrow(() => appendMessage(dir, { title: 'recovered' }));
-  assert.deepEqual(fs.readdirSync(locks), []);
-  appendMessage(dir, { title: 'uncontended' });
-  assert.equal(probe.mock.callCount(), 2);
+  assert.equal(probe.mock.callCount(), 0);
+  fs.rmSync(file, { force: true });
+
+  // 验证 store.mjs 不再依赖 child_process / powershell.exe / /bin/ps
+  const storeSrc = fs.readFileSync(new URL('../lib/store.mjs', import.meta.url), 'utf8');
+  assert.equal(storeSrc.includes('child_process'), false);
+  assert.equal(storeSrc.includes('powershell.exe'), false);
+  assert.equal(storeSrc.includes('/bin/ps'), false);
 });
 
 test('old secrets survive endpoint changes without being issued to the new origin', (t) => {

@@ -26,19 +26,32 @@ function parseArgs(argv) {
   return { targetDir, dataDir };
 }
 
-function checkPath(candidate, kind) {
-  const parent = path.dirname(candidate);
-  if (parent !== candidate) checkPath(parent, 'directory');
-  const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
-  if (stat && (stat.isSymbolicLink() || !(kind === 'directory' ? stat.isDirectory() : stat.isFile()))) {
-    throw new Error('安装路径包含链接或类型冲突。');
+function checkRootDir(dir, label) {
+  const stat = fs.statSync(dir, { throwIfNoEntry: false });
+  if (stat && !stat.isDirectory()) {
+    throw new Error(`${label}路径已存在且不是目录。`);
   }
   return stat;
 }
 
+function checkChildPath(rootDir, relativePath, kind) {
+  let current = rootDir;
+  const parts = relativePath.split(/[\\/]/).filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    current = path.join(current, parts[i]);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) return null;
+    const expectedDir = i < parts.length - 1 || kind === 'directory';
+    if (stat.isSymbolicLink() || !(expectedDir ? stat.isDirectory() : stat.isFile())) {
+      throw new Error(`目标目录内包含链接或类型冲突（${relativePath}）。`);
+    }
+    if (i === parts.length - 1) return stat;
+  }
+  return null;
+}
+
 function sourceFiles(relative) {
   const entry = path.join(REPO_ROOT, relative);
-  checkPath(path.dirname(entry), 'directory');
   const stat = fs.lstatSync(entry);
   if (stat.isFile()) return [relative];
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('插件源文件类型无效。');
@@ -46,7 +59,9 @@ function sourceFiles(relative) {
 }
 
 function readObject(file) {
-  if (!checkPath(file, 'file')) return {};
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return {};
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('安装配置文件类型冲突。');
   const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('安装配置格式无效。');
   return value;
@@ -89,43 +104,56 @@ export function formatHookCommand(execPath, relativeScript) {
 export function installPlugin(opts = {}) {
   const targetDir = path.resolve(opts.targetDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-pulse'));
   const dataDir = path.resolve(opts.dataDir || path.join(os.homedir(), '.agy-pulse'));
-  checkPath(targetDir, 'directory');
-  checkPath(dataDir, 'directory');
-  if (targetDir === path.parse(targetDir).root || dataDir === path.parse(dataDir).root ||
-      within(targetDir, REPO_ROOT) || within(dataDir, targetDir)) {
+  checkRootDir(targetDir, '安装目标');
+  checkRootDir(dataDir, '数据');
+  if (
+    targetDir === path.parse(targetDir).root ||
+    dataDir === path.parse(dataDir).root ||
+    within(targetDir, REPO_ROOT) ||
+    within(dataDir, targetDir)
+  ) {
     throw new Error('安装目录与源码、数据目录或磁盘根目录冲突。');
   }
   for (const name of ['config.json', 'state.json', 'messages.jsonl', 'secrets.json']) {
-    checkPath(path.join(dataDir, name), 'file');
+    checkChildPath(dataDir, name, 'file');
   }
 
   const uiHtmlPath = path.join(REPO_ROOT, 'ui', 'pulse.html');
-  if (!checkPath(uiHtmlPath, 'file')) {
+  if (!fs.statSync(uiHtmlPath, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`未找到构建后的面板 HTML：${uiHtmlPath}（请先执行 npm run build:ui）`);
   }
 
   const manifestPath = path.join(targetDir, 'plugin.json');
-  const existingPlugin = checkPath(manifestPath, 'file');
+  const existingPlugin = checkChildPath(targetDir, 'plugin.json', 'file');
   if (existingPlugin && readObject(manifestPath).name !== 'agy-pulse') {
     throw new Error('目标目录属于其他插件。');
   }
   if (!existingPlugin && fs.existsSync(targetDir) && fs.readdirSync(targetDir).length) {
     throw new Error('请选择空目录或已有的 agy-pulse 插件目录。');
   }
-  const entries = ['plugin.json', 'README.md', 'rules/AGENTS.md', 'lib', 'ui/pulse.html',
-    'scripts/mcp-server.mjs', 'scripts/hook-session-start.mjs', 'scripts/poll-once.mjs'];
-  if (checkPath(path.join(REPO_ROOT, 'assets'), 'directory')) entries.push('assets');
+  const entries = [
+    'plugin.json',
+    'README.md',
+    'rules/AGENTS.md',
+    'lib',
+    'ui/pulse.html',
+    'scripts/mcp-server.mjs',
+    'scripts/hook-session-start.mjs',
+    'scripts/poll-once.mjs',
+  ];
+  if (fs.statSync(path.join(REPO_ROOT, 'assets'), { throwIfNoEntry: false })?.isDirectory()) entries.push('assets');
   if (entries.some((entry) => within(path.join(REPO_ROOT, entry), targetDir))) {
     throw new Error('目标目录位于要复制的源文件树内。');
   }
   const files = entries.flatMap(sourceFiles);
   for (const relative of files) {
-    checkPath(path.join(REPO_ROOT, relative), 'file');
     const destination = path.join(targetDir, relative);
-    if (within(dataDir, destination) || (checkPath(destination, 'file') && !existingPlugin)) {
+    if (within(dataDir, destination) || (checkChildPath(targetDir, relative, 'file') && !existingPlugin)) {
       throw new Error('安装会覆盖其他目录的文件，请选择专用插件目录。');
     }
   }
+  checkChildPath(targetDir, 'mcp_config.json', 'file');
+  checkChildPath(targetDir, 'hooks.json', 'file');
 
   const mcpServerPath = path.join(targetDir, 'scripts', 'mcp-server.mjs');
   const mcpPath = path.join(targetDir, 'mcp_config.json');
@@ -158,10 +186,10 @@ export function installPlugin(opts = {}) {
   const previousStart = ownHooks.SessionStart ?? [];
   if (!Array.isArray(previousStart)) throw new Error('现有 SessionStart 格式无效。');
   const startCommand = formatHookCommand(process.execPath, 'scripts/hook-session-start.mjs');
-  const isStartCommand = (entry) => entry?.type === 'command' && typeof entry.command === 'string' &&
-    /(?:^|\s)scripts\/hook-session-start\.mjs$/.test(entry.command);
+  const isStartCommand = (entry) =>
+    entry?.type === 'command' && typeof entry.command === 'string' && /(?:^|\s)scripts\/hook-session-start\.mjs$/.test(entry.command);
   const startEntry = { type: 'command', command: startCommand, timeout: 10 };
-  const startHooks = previousStart.map((entry) => isStartCommand(entry) ? { ...entry, ...startEntry } : entry);
+  const startHooks = previousStart.map((entry) => (isStartCommand(entry) ? { ...entry, ...startEntry } : entry));
   if (!previousStart.some(isStartCommand)) startHooks.push(startEntry);
   const hooksConfig = {
     ...previousHooks,
@@ -186,8 +214,9 @@ if (isMain) {
     const { targetDir, dataDir } = parseArgs(process.argv.slice(2));
     const res = installPlugin({ targetDir, dataDir });
     console.log(`已安装 agy-pulse（哈基信使）到: ${res.targetDir}`);
-  } catch {
-    console.error('安装未完成，请检查安装参数、目录归属、配置 JSON 和已构建的面板。');
+    console.log(`哈基信使数据目录已就绪（未覆盖已有数据）: ${res.dataDir}`);
+  } catch (err) {
+    console.error(`[agy-pulse:install] ${err?.message || '安装失败'}`);
     process.exitCode = 1;
   }
 }
