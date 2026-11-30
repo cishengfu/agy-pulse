@@ -114,7 +114,7 @@ export function installPlugin(opts = {}) {
   ) {
     throw new Error('安装目录与源码、数据目录或磁盘根目录冲突。');
   }
-  for (const name of ['config.json', 'state.json', 'messages.jsonl', 'secrets.json']) {
+  for (const name of ['config.json', 'state.json', 'messages.jsonl', 'secrets.json', 'notify-state.json']) {
     checkChildPath(dataDir, name, 'file');
   }
 
@@ -139,6 +139,7 @@ export function installPlugin(opts = {}) {
     'ui/pulse.html',
     'scripts/mcp-server.mjs',
     'scripts/hook-session-start.mjs',
+    'scripts/hook-pre-invocation.mjs',
     'scripts/poll-once.mjs',
   ];
   if (fs.statSync(path.join(REPO_ROOT, 'assets'), { throwIfNoEntry: false })?.isDirectory()) entries.push('assets');
@@ -185,17 +186,28 @@ export function installPlugin(opts = {}) {
   const ownHooks = section(previousHooks['agy-pulse']);
   const previousStart = ownHooks.SessionStart ?? [];
   if (!Array.isArray(previousStart)) throw new Error('现有 SessionStart 格式无效。');
+  const previousPre = ownHooks.PreInvocation ?? [];
+  if (!Array.isArray(previousPre)) throw new Error('现有 PreInvocation 格式无效。');
   const startCommand = formatHookCommand(process.execPath, 'scripts/hook-session-start.mjs');
   const isStartCommand = (entry) =>
     entry?.type === 'command' && typeof entry.command === 'string' && /(?:^|\s)scripts\/hook-session-start\.mjs$/.test(entry.command);
   const startEntry = { type: 'command', command: startCommand, timeout: 10 };
   const startHooks = previousStart.map((entry) => (isStartCommand(entry) ? { ...entry, ...startEntry } : entry));
   if (!previousStart.some(isStartCommand)) startHooks.push(startEntry);
+
+  const preCommand = formatHookCommand(process.execPath, 'scripts/hook-pre-invocation.mjs');
+  const isPreCommand = (entry) =>
+    entry?.type === 'command' && typeof entry.command === 'string' && /(?:^|\s)scripts\/hook-pre-invocation\.mjs$/.test(entry.command);
+  const preEntry = { type: 'command', command: preCommand, timeout: 5 };
+  const preHooks = previousPre.map((entry) => (isPreCommand(entry) ? { ...entry, ...preEntry } : entry));
+  if (!previousPre.some(isPreCommand)) preHooks.push(preEntry);
+
   const hooksConfig = {
     ...previousHooks,
     'agy-pulse': {
       ...ownHooks,
       SessionStart: startHooks,
+      PreInvocation: preHooks,
     },
   };
   ensureStore(dataDir);
