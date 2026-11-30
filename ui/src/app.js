@@ -22,11 +22,17 @@ const state = {
   pollState: null,
   loading: true,
   polling: false,
+  refreshing: false,
   sending: false,
   testingChat: false,
   canSendMessage: false,
   canOpenLinks: false,
   hydratedFromToolResult: false,
+  lastRevision: '',
+  autoSyncInFlight: false,
+  autoSyncTimer: null,
+  focusSyncTimer: null,
+  pendingAutoSync: false,
   replyToId: '',
   draftText: '',
   watchRepoInput: '',
@@ -60,6 +66,13 @@ const state = {
     rightMarginPx: 0,
   },
 };
+
+let readEpoch = 0;
+
+function invalidateSnapshot() {
+  readEpoch++;
+  state.lastRevision = '';
+}
 
 const app = new App({ name: 'agy-pulse', version: '0.3.0' }, {});
 
@@ -188,6 +201,19 @@ function applySnapshot(payload, opts = {}) {
   if (opts.acceptView && payload.view) state.view = payload.view;
   if (opts.acceptFilter && payload.filter) state.filter = payload.filter;
   if (opts.acceptQuery && typeof payload.query === 'string') state.query = payload.query;
+  if (
+    typeof payload.revision === 'string' &&
+    payload.revision &&
+    (!payload.filter || payload.filter === state.filter) &&
+    (payload.query === undefined || payload.query === state.query)
+  ) {
+    state.lastRevision = payload.revision;
+  } else if (Array.isArray(payload.messages)) {
+    state.lastRevision = '';
+  }
+  if (Array.isArray(payload.messages)) {
+    state.pendingAutoSync = false;
+  }
   state.loading = false;
   render();
 }
@@ -207,16 +233,145 @@ async function callAppTool(name, args = {}) {
   return { res, payload };
 }
 
-async function refreshSnapshot() {
-  const { payload } = await callAppTool('pulse_ui_snapshot', {
-    filter: state.filter,
-    query: state.query,
-  });
-  applySnapshot(payload, { syncSettings: state.view !== 'settings' });
+function isUserInteracting() {
+  if (state.layoutOpen || state.transferModal || state.selectMode) return true;
+  const tag = typeof document !== 'undefined' ? document.activeElement?.tagName : '';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function isNearFeedBottom() {
+  const scroller = typeof document !== 'undefined' && typeof document.querySelector === 'function'
+    ? document.querySelector('.main-scroll')
+    : null;
+  if (!scroller) return true;
+  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 80;
+}
+
+function stopAutoSync() {
+  if (state.autoSyncTimer !== null && typeof clearInterval === 'function') {
+    clearInterval(state.autoSyncTimer);
+    state.autoSyncTimer = null;
+  }
+  if (state.focusSyncTimer !== null && typeof clearTimeout === 'function') {
+    clearTimeout(state.focusSyncTimer);
+    state.focusSyncTimer = null;
+  }
+}
+
+function scheduleFocusSync() {
+  if (state.focusSyncTimer !== null && typeof clearTimeout === 'function') {
+    clearTimeout(state.focusSyncTimer);
+    state.focusSyncTimer = null;
+  }
+  if (typeof setTimeout !== 'function') {
+    syncIfChanged('focus');
+    return;
+  }
+  state.focusSyncTimer = setTimeout(() => {
+    state.focusSyncTimer = null;
+    syncIfChanged('focus');
+  }, 300);
+}
+
+async function syncIfChanged(reason = 'poll') {
+  if (
+    state.loading ||
+    state.polling ||
+    state.refreshing ||
+    state.sending ||
+    state.testingChat ||
+    state.preparingTransfer ||
+    state.autoSyncInFlight
+  ) {
+    return;
+  }
+  if (
+    reason === 'poll' &&
+    typeof document !== 'undefined' &&
+    document.visibilityState &&
+    document.visibilityState !== 'visible'
+  ) {
+    return;
+  }
+  if (isUserInteracting()) {
+    state.pendingAutoSync = true;
+    return;
+  }
+  state.autoSyncInFlight = true;
+  state.pendingAutoSync = false;
+  const ticket = ++readEpoch;
+  try {
+    const args = {
+      filter: state.filter,
+      query: state.query,
+      ...(state.lastRevision ? { ifNoneMatch: state.lastRevision } : {}),
+    };
+    const { payload } = await callAppTool('pulse_ui_snapshot', args);
+    if (ticket !== readEpoch || !payload || payload.unchanged) return;
+    if (isUserInteracting()) {
+      state.pendingAutoSync = true;
+      return;
+    }
+    const prevIds = new Set(state.messages.map((m) => m.id));
+    const nextMsgs = Array.isArray(payload.messages) ? payload.messages : [];
+    const addedCount = nextMsgs.filter((m) => m.id && !prevIds.has(m.id)).length;
+    if (addedCount > 0 && state.view === 'feed' && isNearFeedBottom()) {
+      state.shouldScrollBottom = true;
+    }
+    applySnapshot(payload, { syncSettings: state.view !== 'settings' });
+    if (addedCount > 0 && prevIds.size > 0) {
+      showToast(`已同步 ${addedCount} 条新动态`);
+    }
+  } catch {
+    // 后台静默同步失败不打扰用户当前操作
+  } finally {
+    state.autoSyncInFlight = false;
+  }
+}
+
+async function refreshSnapshot(opts = {}) {
+  const manual = Boolean(opts.manual);
+  if (manual && (state.refreshing || state.polling)) return;
+  const ticket = ++readEpoch;
+  const prevIds = manual ? new Set(state.messages.map((m) => m.id)) : null;
+  if (manual) {
+    state.refreshing = true;
+    render();
+  }
+  try {
+    const { payload } = await callAppTool('pulse_ui_snapshot', {
+      filter: state.filter,
+      query: state.query,
+    });
+    if (ticket !== readEpoch) return;
+    if (manual && payload) {
+      const nextMsgs = Array.isArray(payload.messages) ? payload.messages : [];
+      const addedCount = nextMsgs.filter((m) => m.id && !prevIds.has(m.id)).length;
+      if (addedCount > 0 && state.view === 'feed' && isNearFeedBottom()) {
+        state.shouldScrollBottom = true;
+      }
+      applySnapshot(payload, { syncSettings: state.view !== 'settings' });
+      showToast(addedCount > 0 ? `已刷新，新增 ${addedCount} 条动态` : '已是最新消息');
+    } else {
+      applySnapshot(payload, { syncSettings: state.view !== 'settings' });
+    }
+  } catch (err) {
+    if (manual) {
+      showToast(err?.message || '刷新失败');
+    } else {
+      throw err;
+    }
+  } finally {
+    if (manual) {
+      state.refreshing = false;
+      render();
+    }
+  }
 }
 
 async function saveLayoutPrefs() {
   try {
+    invalidateSnapshot();
     const isCenter = state.layoutMode === 'center';
     const { payload } = await callAppTool('pulse_ui_config', {
       view: state.view,
@@ -237,6 +392,7 @@ async function handlePollNow() {
   state.polling = true;
   render();
   try {
+    invalidateSnapshot();
     const { payload } = await callAppTool('pulse_ui_poll', {
       filter: state.filter,
       query: state.query,
@@ -258,6 +414,7 @@ async function handlePollNow() {
 
 async function handleMarkAction(action, id = '') {
   try {
+    invalidateSnapshot();
     const { payload } = await callAppTool('pulse_ui_mark', {
       action,
       id,
@@ -277,6 +434,7 @@ async function handleSendChat() {
   state.sending = true;
   render();
   try {
+    invalidateSnapshot();
     const { payload } = await callAppTool('pulse_ui_chat', {
       text,
       replyToId: state.replyToId,
@@ -384,6 +542,7 @@ function closeTransferModal() {
   state.preparingTransfer = false;
   state.transferModal = null;
   render();
+  if (state.pendingAutoSync) scheduleFocusSync();
 }
 
 async function openTransferModal(messageIds, useAi = false) {
@@ -455,6 +614,7 @@ async function handleCommitTransfer() {
   m.committing = true;
   render();
   try {
+    invalidateSnapshot();
     const { payload } = await callAppTool('pulse_ui_transfer_commit', {
       target: m.target,
       title: m.title.trim(),
@@ -672,6 +832,10 @@ function renderTopbar() {
       <div class="topbar-right">
         <span class="poll-meta" title="${escapeHtml(state.pollState?.lastPollSummary || '')}">${escapeHtml(lastPoll)}</span>
         <button class="btn btn-sm ${state.layoutOpen || hasCustomLayout ? 'btn-active' : ''}" id="btn-toggle-layout" title="调节面板显示宽度与右侧留白">↔ 版面</button>
+        <button class="btn btn-sm" id="btn-refresh-now" title="仅重新读取本地信箱最新消息（不联网巡检）" ${state.refreshing || state.polling ? 'disabled' : ''}>
+          <span class="${state.refreshing ? 'spin' : ''}">⟳</span>
+          <span>${state.refreshing ? '刷新中…' : '刷新'}</span>
+        </button>
         <button class="btn btn-sm" id="btn-poll-now" ${state.polling ? 'disabled' : ''}>
           <span class="${state.polling ? 'spin' : ''}">↻</span>
           <span>${state.polling ? '巡检中…' : '立即巡检'}</span>
@@ -1279,18 +1443,24 @@ function bindEvents() {
           syncSettingsFormFromConfig(state.config);
         }
         render();
+        if (target === 'feed') {
+          scheduleFocusSync();
+        }
       }
     });
   });
 
+  document.getElementById('btn-refresh-now')?.addEventListener('click', () => refreshSnapshot({ manual: true }));
   document.getElementById('btn-poll-now')?.addEventListener('click', handlePollNow);
   document.getElementById('btn-toggle-layout')?.addEventListener('click', () => {
     state.layoutOpen = !state.layoutOpen;
     render();
+    if (!state.layoutOpen && state.pendingAutoSync) scheduleFocusSync();
   });
   document.getElementById('btn-close-layout')?.addEventListener('click', () => {
     state.layoutOpen = false;
     render();
+    if (state.pendingAutoSync) scheduleFocusSync();
   });
 
   document.querySelectorAll('[data-layout-preset]').forEach((btn) => {
@@ -1420,12 +1590,14 @@ function bindEvents() {
     state.selectMode = !state.selectMode;
     if (!state.selectMode) state.selectedIds.clear();
     render();
+    if (!state.selectMode && state.pendingAutoSync) scheduleFocusSync();
   });
 
   document.getElementById('btn-exit-select')?.addEventListener('click', () => {
     state.selectMode = false;
     state.selectedIds.clear();
     render();
+    if (state.pendingAutoSync) scheduleFocusSync();
   });
 
   document.getElementById('btn-select-all')?.addEventListener('click', () => {
@@ -1557,6 +1729,7 @@ function bindEvents() {
       return;
     }
     try {
+      invalidateSnapshot();
       const { payload } = await callAppTool('pulse_ui_watchlist', {
         action: 'add',
         repo,
@@ -1573,6 +1746,7 @@ function bindEvents() {
 
   document.querySelectorAll('[data-watch-remove]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      invalidateSnapshot();
       const repo = btn.getAttribute('data-watch-remove');
       const { payload } = await callAppTool('pulse_ui_watchlist', { action: 'remove', repo });
       applySnapshot(payload);
@@ -1581,6 +1755,7 @@ function bindEvents() {
   });
 
   const saveGithubWatchOpts = async () => {
+    invalidateSnapshot();
     const autoDiscoverMyIssues = Boolean(document.getElementById('chk-auto-issues')?.checked);
     const includeOwnRepoIssues = Boolean(document.getElementById('chk-own-repo-issues')?.checked);
     const myIssueLookbackDays = Number(document.getElementById('sel-lookback-days')?.value || 90);
@@ -1610,6 +1785,7 @@ function bindEvents() {
 
   const toggleSource = async (collector, enabled, label) => {
     try {
+      invalidateSnapshot();
       const { payload } = await callAppTool('pulse_ui_sources', { action: 'toggle', collector, enabled });
       applySnapshot(payload);
       showToast(`${label}已${enabled ? '开启' : '关闭'}`);
@@ -1632,6 +1808,7 @@ function bindEvents() {
       .map((k) => k.trim())
       .filter(Boolean);
     try {
+      invalidateSnapshot();
       const { payload } = await callAppTool('pulse_ui_sources', {
         action: 'add_rss',
         url,
@@ -1651,6 +1828,7 @@ function bindEvents() {
   document.querySelectorAll('[data-rss-remove]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       try {
+        invalidateSnapshot();
         const id = btn.getAttribute('data-rss-remove');
         const { payload } = await callAppTool('pulse_ui_sources', { action: 'remove_rss', id });
         applySnapshot(payload);
@@ -1669,6 +1847,7 @@ function bindEvents() {
     }
     const dirtyHours = Number(state.localDirtyHoursInput);
     try {
+      invalidateSnapshot();
       const { payload } = await callAppTool('pulse_ui_sources', {
         action: 'add_local_repo',
         path: repoPath,
@@ -1687,6 +1866,7 @@ function bindEvents() {
   document.querySelectorAll('[data-local-repo-remove]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       try {
+        invalidateSnapshot();
         const repoPath = btn.getAttribute('data-local-repo-remove');
         const { payload } = await callAppTool('pulse_ui_sources', { action: 'remove_local_repo', path: repoPath });
         applySnapshot(payload);
@@ -1705,6 +1885,7 @@ function bindEvents() {
       return;
     }
     try {
+      invalidateSnapshot();
       const { payload } = await callAppTool('pulse_ui_sources', {
         action: 'add_reminder',
         title,
@@ -1724,6 +1905,7 @@ function bindEvents() {
   document.querySelectorAll('[data-rem-remove]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       try {
+        invalidateSnapshot();
         const id = btn.getAttribute('data-rem-remove');
         const { payload } = await callAppTool('pulse_ui_sources', { action: 'remove_reminder', id });
         applySnapshot(payload);
@@ -1768,6 +1950,7 @@ function bindEvents() {
     const f = state.settingsForm;
     if (!f) return;
     try {
+      invalidateSnapshot();
       const { payload } = await callAppTool('pulse_ui_config', {
         autoPollEnabled: f.autoPollEnabled,
         pollIntervalMinutes: f.pollIntervalMinutes,
@@ -1786,6 +1969,7 @@ function bindEvents() {
 
   document.getElementById('btn-clear-key')?.addEventListener('click', async () => {
     try {
+      invalidateSnapshot();
       const { payload } = await callAppTool('pulse_ui_config', { clearApiKey: true });
       applySnapshot(payload, { syncSettings: true });
       showToast('已清空本机 API Key');
@@ -1827,6 +2011,7 @@ async function boot() {
   app.ontoolresult = (result) => {
     const payload = extractPayload(result);
     if (payload) {
+      invalidateSnapshot();
       state.hydratedFromToolResult = true;
       state.shouldScrollBottom = true;
       applySnapshot(payload, {
@@ -1840,25 +2025,33 @@ async function boot() {
   app.onhostcontextchanged = (ctx) => {
     applyHostCtx(ctx);
   };
+  app.onteardown = async () => {
+    stopAutoSync();
+    return {};
+  };
 
-  // 全局仅注册一次：点击弹窗外部或按 Esc 自动收起「↔ 版面」悬浮窗
-  document.addEventListener('pointerdown', (e) => {
-    if (!state.layoutOpen) return;
-    const target = e.target instanceof Element ? e.target : null;
-    if (target?.closest('#layout-popover') || target?.closest('#btn-toggle-layout')) return;
-    state.layoutOpen = false;
-    render();
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.transferModal) {
-      closeTransferModal();
-      return;
-    }
-    if (e.key === 'Escape' && state.layoutOpen) {
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    // 全局仅注册一次：点击弹窗外部或按 Esc 自动收起「↔ 版面」悬浮窗
+    document.addEventListener('pointerdown', (e) => {
+      if (!state.layoutOpen) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('#layout-popover') || target?.closest('#btn-toggle-layout')) return;
       state.layoutOpen = false;
       render();
-    }
-  });
+      if (state.pendingAutoSync) scheduleFocusSync();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.transferModal) {
+        closeTransferModal();
+        return;
+      }
+      if (e.key === 'Escape' && state.layoutOpen) {
+        state.layoutOpen = false;
+        render();
+        if (state.pendingAutoSync) scheduleFocusSync();
+      }
+    });
+  }
 
   render();
   await app.connect();
@@ -1869,17 +2062,38 @@ async function boot() {
   state.canSendMessage = Boolean(caps.message);
   state.canOpenLinks = Boolean(caps.openLinks);
 
-  setTimeout(() => {
-    if (!state.hydratedFromToolResult) {
-      refreshSnapshot().catch((err) => {
-        state.loading = false;
-        showToast(err?.message || '加载失败');
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') scheduleFocusSync();
+    });
+    document.addEventListener('focusout', () => {
+      if (state.pendingAutoSync) scheduleFocusSync();
+    });
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', scheduleFocusSync);
+  }
+  if (typeof setInterval === 'function') {
+    state.autoSyncTimer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.visibilityState || document.visibilityState === 'visible') {
+        syncIfChanged('poll');
+      }
+    }, 3000);
+  }
+
+  if (typeof setTimeout === 'function') {
+    setTimeout(() => {
+      if (!state.hydratedFromToolResult) {
+        refreshSnapshot().catch((err) => {
+          state.loading = false;
+          showToast(err?.message || '加载失败');
+          render();
+        });
+      } else {
         render();
-      });
-    } else {
-      render();
-    }
-  }, 350);
+      }
+    }, 350);
+  }
 }
 
 boot().catch((err) => {

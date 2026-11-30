@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +23,7 @@ import {
   ensureStore,
   getDataDir,
   getPublicConfig,
+  getStoreRevision,
   listMessages,
   markAllRead,
   markMessagesRead,
@@ -247,6 +249,7 @@ const TOOLS = [
       properties: {
         filter: { type: 'string' },
         query: { type: 'string' },
+        ifNoneMatch: { type: 'string', description: '可选上次快照指纹，未变化时直接返回 unchanged。' },
       },
     },
     _meta: {
@@ -579,12 +582,25 @@ function inboxText(messages, counts, keys) {
 }
 
 /**
+ * 基于当前存储文件元信息与视图筛选参数计算快照指纹。
+ */
+function buildSnapshotRevision(dataDir, opts = {}) {
+  const filter = typeof opts.filter === 'string' && opts.filter ? opts.filter : 'all';
+  const query = typeof opts.query === 'string' ? opts.query : '';
+  return createHash('sha256')
+    .update(JSON.stringify([getStoreRevision(dataDir), filter, query]))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/**
  * 构建供 MCP App 面板消费的安全快照（绝不暴露明文 apiKey 或大体积 seenKeys）。
  */
 function buildUiSnapshot(dataDir, opts = {}) {
   const filter = typeof opts.filter === 'string' && opts.filter ? opts.filter : 'all';
   const query = typeof opts.query === 'string' ? opts.query : '';
   const view = typeof opts.view === 'string' && opts.view ? opts.view : 'feed';
+  const revision = buildSnapshotRevision(dataDir, { filter, query });
 
   const { messages, counts } = listMessages(dataDir, {
     filter,
@@ -620,6 +636,7 @@ function buildUiSnapshot(dataDir, opts = {}) {
     view,
     filter,
     query,
+    revision,
     messages,
     counts,
     config: getPublicConfig(dataDir),
@@ -864,7 +881,15 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === 'pulse_ui_snapshot') {
-    const snap = buildUiSnapshot(dataDir, { filter: args.filter, query: args.query });
+    const filter = typeof args.filter === 'string' && args.filter ? args.filter : 'all';
+    const query = typeof args.query === 'string' ? args.query : '';
+    const revision = buildSnapshotRevision(dataDir, { filter, query });
+    const ifNoneMatch = typeof args.ifNoneMatch === 'string' ? args.ifNoneMatch.trim() : '';
+    if (ifNoneMatch && ifNoneMatch === revision) {
+      const unchanged = { unchanged: true, revision };
+      return appResult(JSON.stringify(unchanged), unchanged);
+    }
+    const snap = buildUiSnapshot(dataDir, { filter, query });
     return appResult(JSON.stringify(snap), snap);
   }
 
