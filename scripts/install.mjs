@@ -62,7 +62,13 @@ function readObject(file) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return {};
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('安装配置文件类型冲突。');
-  const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const raw = fs.readFileSync(file, 'utf8');
+  let value;
+  try {
+    value = JSON.parse(raw.replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error(`安装配置 ${path.basename(file)} 不是有效 JSON，已保留原文件。`);
+  }
   if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('安装配置格式无效。');
   return value;
 }
@@ -76,6 +82,18 @@ function section(value) {
 function within(root, candidate) {
   const rel = path.relative(root, candidate);
   return !rel || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+// Resolve the nearest existing ancestor before comparing directories. A new
+// installation can sit below an existing cloud-directory alias.
+function physicalDirectory(dir) {
+  let parent = dir;
+  while (!fs.lstatSync(parent, { throwIfNoEntry: false })) {
+    const ancestor = path.dirname(parent);
+    if (ancestor === parent) throw new Error('无法确认安装或数据目录的实际位置。');
+    parent = ancestor;
+  }
+  return path.join(fs.realpathSync.native(parent), path.relative(parent, dir));
 }
 
 /**
@@ -106,11 +124,14 @@ export function installPlugin(opts = {}) {
   const dataDir = path.resolve(opts.dataDir || path.join(os.homedir(), '.agy-pulse'));
   checkRootDir(targetDir, '安装目标');
   checkRootDir(dataDir, '数据');
+  const targetLocation = physicalDirectory(targetDir);
+  const dataLocation = physicalDirectory(dataDir);
+  const sourceLocation = physicalDirectory(REPO_ROOT);
   if (
-    targetDir === path.parse(targetDir).root ||
-    dataDir === path.parse(dataDir).root ||
-    within(targetDir, REPO_ROOT) ||
-    within(dataDir, targetDir)
+    targetLocation === path.parse(targetLocation).root ||
+    dataLocation === path.parse(dataLocation).root ||
+    within(targetLocation, sourceLocation) ||
+    within(dataLocation, targetLocation) || sourceLocation === dataLocation
   ) {
     throw new Error('安装目录与源码、数据目录或磁盘根目录冲突。');
   }
@@ -143,13 +164,16 @@ export function installPlugin(opts = {}) {
     'scripts/poll-once.mjs',
   ];
   if (fs.statSync(path.join(REPO_ROOT, 'assets'), { throwIfNoEntry: false })?.isDirectory()) entries.push('assets');
-  if (entries.some((entry) => within(path.join(REPO_ROOT, entry), targetDir))) {
+  if (entries.some((entry) => within(path.join(sourceLocation, entry), targetLocation))) {
     throw new Error('目标目录位于要复制的源文件树内。');
+  }
+  if (entries.some((entry) => within(path.join(sourceLocation, entry), dataLocation))) {
+    throw new Error('数据目录位于要复制的源码内，安装可能带出私人数据。');
   }
   const files = entries.flatMap(sourceFiles);
   for (const relative of files) {
-    const destination = path.join(targetDir, relative);
-    if (within(dataDir, destination) || (checkChildPath(targetDir, relative, 'file') && !existingPlugin)) {
+    if (within(dataLocation, path.join(targetLocation, relative)) ||
+        (checkChildPath(targetDir, relative, 'file') && !existingPlugin)) {
       throw new Error('安装会覆盖其他目录的文件，请选择专用插件目录。');
     }
   }

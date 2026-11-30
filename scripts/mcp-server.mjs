@@ -1016,7 +1016,7 @@ async function handleToolCall(name, args = {}) {
         };
 
     const safeSourceIds = prepared.draft.sourceMessageIds.map((id) =>
-      secretKey && redactSecrets(id, secretKey) !== id ? messageRef(id) : id
+      (secretKey && redactSecrets(id, secretKey) !== id) || isMessageRef(id) ? messageRef(id) : id
     );
     const payload = {
       draft: {

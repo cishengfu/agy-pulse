@@ -256,12 +256,7 @@ test('getDataDir falls back to home when mcp_config omits AGY_PULSE_HOME and rej
   fs.mkdirSync(libDir, { recursive: true });
   fs.mkdirSync(fakeHome, { recursive: true });
 
-  for (const file of ['store.mjs', 'chat-settings.mjs', 'redact.mjs']) {
-    fs.copyFileSync(
-      new URL(`../lib/${file}`, import.meta.url),
-      path.join(libDir, file)
-    );
-  }
+  fs.cpSync(new URL('../lib/', import.meta.url), libDir, { recursive: true });
 
   const storeUrl = pathToFileURL(path.join(libDir, 'store.mjs')).href;
   const runGetDataDir = () => childProcess.spawnSync(

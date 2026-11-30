@@ -20,7 +20,7 @@ function makeTempDir(t) {
 function mockBuiltPanel(t) {
   const panel = path.join(ROOT, 'ui', 'pulse.html');
   const source = path.join(ROOT, 'ui', 'src', 'template.html');
-  for (const name of ['lstatSync', 'readFileSync']) {
+  for (const name of ['statSync', 'lstatSync', 'readFileSync']) {
     const original = fs[name];
     t.mock.method(fs, name, (file, ...rest) => original(file === panel ? source : file, ...rest));
   }

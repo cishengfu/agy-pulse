@@ -375,6 +375,17 @@ function readTransferModalInputs() {
   if (markReadEl) m.markSignalsRead = Boolean(markReadEl.checked);
 }
 
+function editableTransferFields(modal) {
+  const { target, title, summary, body, workspace, tagsText, category, markSignalsRead } = modal;
+  return { target, title, summary, body, workspace, tagsText, category, markSignalsRead };
+}
+
+function closeTransferModal() {
+  state.preparingTransfer = false;
+  state.transferModal = null;
+  render();
+}
+
 async function openTransferModal(messageIds, useAi = false) {
   const ids = Array.isArray(messageIds) ? messageIds.filter(Boolean) : [];
   if (ids.length === 0) {
@@ -382,19 +393,27 @@ async function openTransferModal(messageIds, useAi = false) {
     return;
   }
   if (state.preparingTransfer) return;
-  state.preparingTransfer = true;
-  if (state.transferModal) {
-    state.transferModal.loadingAi = true;
-  }
+  const previous = state.transferModal;
+  if (previous) readTransferModalInputs();
+  const initial = previous && editableTransferFields(previous);
+  const request = {};
+  state.preparingTransfer = request;
+  if (previous) previous.loadingAi = true;
   render();
   try {
     const { payload } = await callAppTool('pulse_ui_transfer_prepare', {
       messageIds: ids,
       useAi: Boolean(useAi),
     });
+    if (state.preparingTransfer !== request || state.transferModal !== previous) return;
     const draft = payload?.draft;
     if (!draft) throw new Error('未能生成转存草稿');
-    state.transferModal = {
+    if (previous && draft.draftMode === 'fallback') {
+      previous.warning = payload.warning || 'AI 整理未完成，已保留当前草稿。';
+      previous.aiAvailable = Boolean(payload.aiAvailable);
+      return;
+    }
+    const next = {
       target: draft.recommendedTarget || 'scratchpad',
       title: draft.title || '',
       summary: draft.summary || '',
@@ -413,11 +432,17 @@ async function openTransferModal(messageIds, useAi = false) {
       loadingAi: false,
       committing: false,
     };
+    if (previous) {
+      for (const [field, value] of Object.entries(editableTransferFields(previous))) {
+        if (value !== initial[field]) next[field] = value;
+      }
+    }
+    state.transferModal = next;
   } catch (err) {
-    if (state.transferModal) state.transferModal.loadingAi = false;
-    showToast(err?.message || '准备转存草稿失败');
+    if (state.preparingTransfer === request) showToast(err?.message || '准备转存草稿失败');
   } finally {
-    state.preparingTransfer = false;
+    if (state.preparingTransfer === request) state.preparingTransfer = false;
+    if (previous) previous.loadingAi = false;
     render();
   }
 }
@@ -426,6 +451,7 @@ async function handleCommitTransfer() {
   const m = state.transferModal;
   if (!m || m.committing) return;
   readTransferModalInputs();
+  const submitted = editableTransferFields(m);
   m.committing = true;
   render();
   try {
@@ -444,11 +470,19 @@ async function handleCommitTransfer() {
       query: state.query,
     });
     const res = payload?.transferResult;
-    state.transferModal = null;
-    state.selectMode = false;
-    state.selectedIds.clear();
+    if (!res?.ok) throw new Error('未收到转存成功确认，草稿已保留。');
+    const sameDraft = state.transferModal === m;
+    const hasEdits = sameDraft && Object.entries(submitted).some(([field, value]) => m[field] !== value);
+    m.committing = false;
+    if (sameDraft && !hasEdits) {
+      state.transferModal = null;
+      state.selectMode = false;
+      state.selectedIds.clear();
+    }
     applySnapshot(payload);
-    if (res?.target === 'both') {
+    if (hasEdits) {
+      showToast('已保存提交时的内容，随后编辑的草稿仍在窗口中。');
+    } else if (res?.target === 'both') {
       showToast(`已双写互绑：${res.memoryId} ↔ ${res.noteId}`);
     } else if (res?.target === 'memory') {
       showToast(`已写入哈基秘书（${res.memoryId}）`);
@@ -456,7 +490,7 @@ async function handleCommitTransfer() {
       showToast(`已转存哈基随笔（${res?.noteId || '完成'}）`);
     }
   } catch (err) {
-    if (state.transferModal) state.transferModal.committing = false;
+    m.committing = false;
     render();
     showToast(err?.message || '写入失败，草稿已保留');
   }
@@ -1475,10 +1509,6 @@ function bindEvents() {
     openTransferModal(state.transferModal.sourceMessageIds, true);
   });
 
-  const closeTransferModal = () => {
-    state.transferModal = null;
-    render();
-  };
   document.getElementById('btn-tf-close')?.addEventListener('click', closeTransferModal);
   document.getElementById('btn-tf-cancel')?.addEventListener('click', closeTransferModal);
   document.getElementById('transfer-backdrop')?.addEventListener('click', (e) => {
@@ -1821,8 +1851,7 @@ async function boot() {
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.transferModal) {
-      state.transferModal = null;
-      render();
+      closeTransferModal();
       return;
     }
     if (e.key === 'Escape' && state.layoutOpen) {
