@@ -3,7 +3,7 @@
   <h1>哈基信使 · AGY Pulse</h1>
   <p>Antigravity 六号位家族插件：零 Token 主动情报巡检、永久侧边栏消息流与双模对话</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.1.0-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.2.0-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/collector-zero%20token-purple?style=flat-square" alt="zero-token" />
@@ -22,8 +22,8 @@
   - 默认以 **dot 式口语短气泡**推送播报，点击气泡原地同宽展开完整正文、来源注记与全套操作栏；
   - 顶栏「**↔ 版面**」支持**自由左右留白**与**对称居中缩放**双模式调节及一键预设（含右侧留白避让桌面挂件），设置持久保存在 `~/.agy-pulse/config.json`；
   - 所有情报与回复均持久化存储在本地 `~/.agy-pulse/messages.jsonl`，跨工作区、跨会话永久保留，不占用主会话宝贵的上下文窗口。
-  - **模式 1（零额外成本 · 主会话联动）**：在右侧分屏面板（`aux_pane`）点击「展开深聊」或「转存随笔」，直接把情报上下文发给当前 Antigravity 会话深挖或落盘哈基随笔。
-  - **模式 2（可选 API · 侧边栏原地直聊）**：在设置页填入 Gemini 或 OpenAI 兼容 API Key（仅存本机 `~/.agy-pulse/secrets.json`），即可直接在侧边栏底部输入框与哈基信使原地问答，并自动附带脱敏后的 `agy-memory` / `agy-scratchpad` 只读摘要（严格跳过影子置顶小抄）。
+  - **模式 1（零额外成本 · 主会话联动 & 直转随笔/秘书）**：在右侧分屏面板（`aux_pane`）点击「展开深聊」把情报上下文转交当前 Antigravity 会话；任意视图（全屏与分屏）均支持单条点击「转存」或开启「☑ 多选整理」批量合并，零 Token 生成可微调的预览草稿并写入 `agy-scratchpad` / `agy-memory`。
+  - **模式 2（可选 API · 原地直聊 & AI 归纳分流）**：在设置页填入 Gemini 或 OpenAI 兼容 API Key（仅存本机 `~/.agy-pulse/secrets.json`），即可直接在侧边栏底部输入框原地问答，或点击「✨ AI 整理分流」自动提炼标题/核心结论并推荐目标插件；**必须先经弹窗预览微调并确认，绝不静默污染记忆库**（支持随笔 / 秘书 / `linkedMemoryId` 双写互绑）。
 - **极薄开场路标 + 哨兵式主动来信轻提醒（`SessionStart` + `PreInvocation`）**
   - 无未读情报时 **0 字符静默**，完全不伤 KV-Cache；开场有未读时仅注入极薄路标。
   - 长会话中途一旦入箱新未读消息，`PreInvocation` 会在当前会话回复末尾轻快附上一句报信提醒（「有新的消息来啦！给你放到信箱里了！」）；同批未读单会话只提醒 1 次防刷屏，全部标已读后自动静默。

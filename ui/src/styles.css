@@ -990,6 +990,128 @@ textarea {
   border-radius: 8px;
   font-size: 12px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
-  z-index: 70;
-  max-width: 300px;
+  z-index: 95;
+  max-width: 340px;
+}
+
+.select-chk {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.msg-row.is-selected > .signal-bubble,
+.msg-row.is-selected > .signal-card,
+.msg-row.is-selected > .chat-bubble {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  font-size: 12px;
+}
+
+.batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  z-index: 80;
+}
+
+.modal-card {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  background: var(--bg-2);
+  border: 1px solid var(--bd-1);
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.modal-target-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-3);
+}
+
+.modal-notice {
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: var(--accent-soft);
+  color: var(--fg-1);
+  border: 1px solid var(--bd-2);
+}
+
+.modal-notice.is-warn {
+  background: var(--bg-1);
+  border-color: var(--bd-1);
+  color: var(--fg-2);
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.modal-textarea {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--bd-1);
+  background: var(--bg-1);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.modal-textarea:focus {
+  border-color: var(--accent);
+}
+
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
 }

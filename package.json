@@ -1,9 +1,9 @@
 {
   "name": "agy-pulse",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "license": "MIT",
-  "description": "哈基信使（AGY Pulse）：Antigravity 零 Token 主动情报巡检与永久侧边栏消息流插件，支持双模对话（主会话深聊 + 可选轻量 API 原地直聊）",
+  "description": "哈基信使（AGY Pulse）：Antigravity 零 Token 主动情报巡检、永久侧边栏消息流与三插件联动整理插件，支持双模对话与一键转存/AI 归纳分流至哈基随笔、哈基秘书",
   "keywords": [
     "antigravity",
     "mcp",

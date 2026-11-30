@@ -7,6 +7,12 @@ import { runPulsePoll } from '../lib/collectors/index.mjs';
 import { validateChatSettings } from '../lib/chat-settings.mjs';
 import { isMessageRef, messageRef, PublicError, redactPulseData, redactSecrets } from '../lib/redact.mjs';
 import {
+  buildTransferDraft,
+  commitTransfer,
+  listKnownWorkspaces,
+  organizeTransferWithAi,
+} from '../lib/transfer.mjs';
+import {
   addWatchItem,
   deleteMessage,
   ensureStore,
@@ -301,6 +307,53 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'pulse_ui_transfer_prepare',
+    description: '（仅面板调用）基于选中的消息生成零 Token 转存草稿或调用直聊 API 进行 AI 归纳分流预览。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        messageIds: {
+          type: 'array',
+          items: { type: 'string' },
+        },
+        useAi: { type: 'boolean' },
+      },
+      required: ['messageIds'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'pulse_ui_transfer_commit',
+    description: '（仅面板调用）将用户预览确认后的草稿安全落盘至哈基随笔、哈基秘书或双写互绑。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', enum: ['scratchpad', 'memory', 'both'] },
+        title: { type: 'string' },
+        summary: { type: 'string' },
+        body: { type: 'string' },
+        workspace: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        category: { type: 'string', enum: ['decision', 'lesson', 'architecture', 'workflow', 'note'] },
+        source: { type: 'string', enum: ['user', 'ai'] },
+        sourceMessageIds: { type: 'array', items: { type: 'string' } },
+        markSignalsRead: { type: 'boolean' },
+        filter: { type: 'string' },
+        query: { type: 'string' },
+      },
+      required: ['target'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
 ];
 
 function sendJson(obj) {
@@ -359,6 +412,9 @@ function validateToolArgs(name, args) {
     throw new PublicError('请提供消息 ID。');
   }
   if (name === 'pulse_ui_chat' && !args.text.trim()) throw new PublicError('请输入消息内容。');
+  if (name === 'pulse_ui_transfer_prepare' && args.messageIds.filter((id) => id.trim()).length === 0) {
+    throw new PublicError('请至少选择一条消息。');
+  }
 }
 
 function publicToolResult(result, ...keys) {
@@ -717,6 +773,74 @@ async function handleToolCall(name, args = {}) {
       dataDir,
     });
     return appResult(JSON.stringify(testRes), testRes, !testRes.ok);
+  }
+
+  if (name === 'pulse_ui_transfer_prepare') {
+    const cleanIds = args.messageIds.map((id) => id.trim()).filter(Boolean);
+    const resolvedIds = resolvePresentedIds(dataDir, cleanIds);
+    const wanted = new Set(resolvedIds);
+    const allMessages = listMessages(dataDir, { includeArchived: true, limit: 2000 }).messages;
+    const msgMap = new Map(allMessages.map((m) => [m.id, m]));
+    const selected = allMessages.filter((m) => wanted.has(m.id));
+    if (selected.length === 0) {
+      throw new PublicError('未找到要整理的消息，请刷新后重试。');
+    }
+
+    const knownWorkspaces = listKnownWorkspaces();
+    const { config, apiKey } = readChatCredentials(dataDir);
+    const aiConfigured = Boolean((config.chat?.provider || 'none') !== 'none' && apiKey);
+    const secretKey = readSecrets(dataDir).apiKey;
+
+    const prepared = args.useAi
+      ? await organizeTransferWithAi({
+          dataDir,
+          messages: selected,
+          knownWorkspaces,
+          replyToMap: msgMap,
+        })
+      : {
+          draft: buildTransferDraft(selected, { replyToMap: msgMap }),
+          aiAvailable: aiConfigured,
+          warning: '',
+        };
+
+    const safeSourceIds = prepared.draft.sourceMessageIds.map((id) =>
+      secretKey && redactSecrets(id, secretKey) !== id ? messageRef(id) : id
+    );
+    const payload = {
+      draft: {
+        ...prepared.draft,
+        sourceMessageIds: safeSourceIds,
+      },
+      knownWorkspaces,
+      aiAvailable: prepared.aiAvailable,
+      warning: prepared.warning || '',
+    };
+    return appResult(JSON.stringify(payload), payload);
+  }
+
+  if (name === 'pulse_ui_transfer_commit') {
+    const sourceMessageIds = Array.isArray(args.sourceMessageIds) && args.sourceMessageIds.length > 0
+      ? resolvePresentedIds(dataDir, args.sourceMessageIds.map((id) => id.trim()).filter(Boolean))
+      : [];
+    const transferResult = commitTransfer({
+      dataDir,
+      payload: {
+        target: args.target,
+        title: args.title || '',
+        summary: args.summary || '',
+        body: args.body || '',
+        workspace: args.workspace || '',
+        tags: args.tags || [],
+        category: args.category || 'note',
+        source: args.source || 'user',
+        sourceMessageIds,
+        markSignalsRead: args.markSignalsRead !== false,
+      },
+    });
+    const snap = buildUiSnapshot(dataDir, { filter: args.filter || 'all', query: args.query || '' });
+    const payload = { ...snap, transferResult };
+    return appResult(JSON.stringify(payload), payload);
   }
 
   throw new PublicError('未知工具。');

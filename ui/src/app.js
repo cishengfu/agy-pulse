@@ -40,6 +40,10 @@ const state = {
   layoutOpen: false,
   layoutMode: 'margins',
   expandedIds: new Set(),
+  selectMode: false,
+  selectedIds: new Set(),
+  preparingTransfer: false,
+  transferModal: null,
   layout: {
     contentWidthPercent: 100,
     leftMarginPx: 0,
@@ -47,7 +51,7 @@ const state = {
   },
 };
 
-const app = new App({ name: 'agy-pulse', version: '0.1.0' }, {});
+const app = new App({ name: 'agy-pulse', version: '0.2.0' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -335,6 +339,119 @@ async function handleHandOffToSession(msg, mode) {
   }
 }
 
+function splitTagsInput(raw) {
+  return String(raw || '')
+    .split(/[,，\s]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+function readTransferModalInputs() {
+  const m = state.transferModal;
+  if (!m) return;
+  const titleEl = document.getElementById('tf-title');
+  const summaryEl = document.getElementById('tf-summary');
+  const categoryEl = document.getElementById('tf-category');
+  const workspaceEl = document.getElementById('tf-workspace');
+  const tagsEl = document.getElementById('tf-tags');
+  const bodyEl = document.getElementById('tf-body');
+  const markReadEl = document.getElementById('tf-mark-read');
+  if (titleEl) m.title = titleEl.value;
+  if (summaryEl) m.summary = summaryEl.value;
+  if (categoryEl) m.category = categoryEl.value;
+  if (workspaceEl) m.workspace = workspaceEl.value;
+  if (tagsEl) m.tagsText = tagsEl.value;
+  if (bodyEl) m.body = bodyEl.value;
+  if (markReadEl) m.markSignalsRead = Boolean(markReadEl.checked);
+}
+
+async function openTransferModal(messageIds, useAi = false) {
+  const ids = Array.isArray(messageIds) ? messageIds.filter(Boolean) : [];
+  if (ids.length === 0) {
+    showToast('请先选择至少一条消息');
+    return;
+  }
+  if (state.preparingTransfer) return;
+  state.preparingTransfer = true;
+  if (state.transferModal) {
+    state.transferModal.loadingAi = true;
+  }
+  render();
+  try {
+    const { payload } = await callAppTool('pulse_ui_transfer_prepare', {
+      messageIds: ids,
+      useAi: Boolean(useAi),
+    });
+    const draft = payload?.draft;
+    if (!draft) throw new Error('未能生成转存草稿');
+    state.transferModal = {
+      target: draft.recommendedTarget || 'scratchpad',
+      title: draft.title || '',
+      summary: draft.summary || '',
+      body: draft.body || '',
+      workspace: draft.workspace || '',
+      tagsText: Array.isArray(draft.tags) ? draft.tags.join(', ') : '',
+      category: draft.category || 'note',
+      source: draft.draftMode === 'ai' ? 'ai' : 'user',
+      draftMode: draft.draftMode || 'template',
+      reason: draft.reason || '',
+      warning: payload?.warning || '',
+      aiAvailable: Boolean(payload?.aiAvailable),
+      knownWorkspaces: Array.isArray(payload?.knownWorkspaces) ? payload.knownWorkspaces : [],
+      sourceMessageIds: Array.isArray(draft.sourceMessageIds) ? draft.sourceMessageIds : ids,
+      markSignalsRead: true,
+      loadingAi: false,
+      committing: false,
+    };
+  } catch (err) {
+    if (state.transferModal) state.transferModal.loadingAi = false;
+    showToast(err?.message || '准备转存草稿失败');
+  } finally {
+    state.preparingTransfer = false;
+    render();
+  }
+}
+
+async function handleCommitTransfer() {
+  const m = state.transferModal;
+  if (!m || m.committing) return;
+  readTransferModalInputs();
+  m.committing = true;
+  render();
+  try {
+    const { payload } = await callAppTool('pulse_ui_transfer_commit', {
+      target: m.target,
+      title: m.title.trim(),
+      summary: m.summary.trim(),
+      body: m.body.trim(),
+      workspace: m.workspace.trim(),
+      tags: splitTagsInput(m.tagsText),
+      category: m.category,
+      source: m.source === 'ai' ? 'ai' : 'user',
+      sourceMessageIds: m.sourceMessageIds,
+      markSignalsRead: m.markSignalsRead,
+      filter: state.filter,
+      query: state.query,
+    });
+    const res = payload?.transferResult;
+    state.transferModal = null;
+    state.selectMode = false;
+    state.selectedIds.clear();
+    applySnapshot(payload);
+    if (res?.target === 'both') {
+      showToast(`已双写互绑：${res.memoryId} ↔ ${res.noteId}`);
+    } else if (res?.target === 'memory') {
+      showToast(`已写入哈基秘书（${res.memoryId}）`);
+    } else {
+      showToast(`已转存哈基随笔（${res?.noteId || '完成'}）`);
+    }
+  } catch (err) {
+    if (state.transferModal) state.transferModal.committing = false;
+    render();
+    showToast(err?.message || '写入失败，草稿已保留');
+  }
+}
+
 function sourceBadgeLabel(msg) {
   if (msg.source === 'github-release') return { label: 'GitHub Release', shortLabel: '新版', cls: '' };
   if (msg.source === 'github-issue') return { label: 'Issue 动态', shortLabel: '回复', cls: 'issue' };
@@ -518,6 +635,7 @@ function renderTopbar() {
 
 function renderFeedView() {
   const msgMap = new Map(state.messages.map((m) => [m.id, m]));
+  const selectedCount = state.selectedIds.size;
   const filterBar = `
     <div class="toolbar">
       <div class="filter-pills">
@@ -528,6 +646,7 @@ function renderFeedView() {
       </div>
       <div class="toolbar-actions">
         <input class="search-input" id="input-search" type="search" placeholder="搜索仓库/标题/内容…" value="${escapeHtml(state.query)}" />
+        <button class="btn btn-sm ${state.selectMode ? 'btn-active' : ''}" id="btn-toggle-select" title="勾选多条备忘或情报一键合并 / AI 整理">☑ 多选整理</button>
         ${state.counts.unread > 0 ? '<button class="btn btn-sm" id="btn-mark-all-read">全部已读</button>' : ''}
       </div>
     </div>
@@ -553,6 +672,11 @@ function renderFeedView() {
   } else {
     timelineHtml = state.messages
       .map((m) => {
+        const isChecked = state.selectedIds.has(m.id);
+        const selectBox = state.selectMode
+          ? `<input type="checkbox" class="select-chk" data-select-id="${escapeHtml(m.id)}" ${isChecked ? 'checked' : ''} />`
+          : '';
+
         if (m.kind === 'signal') {
           const badge = sourceBadgeLabel(m);
           const isUnread = !m.read && !m.archived;
@@ -562,10 +686,11 @@ function renderFeedView() {
             const brief = buildConversationalBrief(m);
             const repoInBrief = m.meta?.repo && brief.toLowerCase().includes(m.meta.repo.toLowerCase());
             return `
-              <article class="msg-row is-left is-signal" data-msg-id="${escapeHtml(m.id)}">
+              <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
                 <div class="signal-bubble ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}" data-toggle-expand="${escapeHtml(m.id)}">
                   <div class="bubble-top">
                     <div class="card-tags">
+                      ${selectBox}
                       ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
                       <span class="source-chip ${badge.cls}">${escapeHtml(badge.shortLabel)}</span>
                       ${m.meta?.repo && !repoInBrief ? `<span class="badge badge-neutral">${escapeHtml(m.meta.repo)}</span>` : ''}
@@ -575,7 +700,7 @@ function renderFeedView() {
                   </div>
                   <div class="bubble-brief">${formatLightMarkdown(brief)}</div>
                   <div class="bubble-foot">
-                    <span>点击展开详细资料 ▾</span>
+                    <span>${state.selectMode ? '点击选中或取消勾选' : '点击展开详细资料 ▾'}</span>
                     <button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>
                   </div>
                 </div>
@@ -585,10 +710,11 @@ function renderFeedView() {
 
           const link = webLink(m.url);
           return `
-            <article class="msg-row is-left is-signal" data-msg-id="${escapeHtml(m.id)}">
+            <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
               <div class="signal-card is-expanded ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}">
                 <div class="card-head is-collapsible" data-toggle-expand="${escapeHtml(m.id)}" title="点击头部收起为短气泡">
                   <div class="card-tags">
+                    ${selectBox}
                     ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
                     <span class="source-chip ${badge.cls}">${escapeHtml(badge.label)}</span>
                     ${m.meta?.repo ? `<span class="badge badge-neutral">${escapeHtml(m.meta.repo)}</span>` : ''}
@@ -604,10 +730,10 @@ function renderFeedView() {
                 <div class="card-actions">
                   ${link ? `<button class="btn btn-sm" data-open-url="${escapeHtml(link)}">打开链接 ↗</button>` : ''}
                   <button class="btn btn-sm" data-reply-id="${escapeHtml(m.id)}">引用回复</button>
+                  <button class="btn btn-sm" data-transfer-id="${escapeHtml(m.id)}">转存</button>
                   ${
                     state.canSendMessage
-                      ? `<button class="btn btn-sm" data-handoff-chat="${escapeHtml(m.id)}">展开深聊</button>
-                         <button class="btn btn-sm" data-handoff-scratch="${escapeHtml(m.id)}">转存随笔</button>`
+                      ? `<button class="btn btn-sm" data-handoff-chat="${escapeHtml(m.id)}">展开深聊</button>`
                       : ''
                   }
                   <button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>
@@ -623,14 +749,16 @@ function renderFeedView() {
         const refMsg = m.replyToId ? msgMap.get(m.replyToId) : null;
         const refTitle = refMsg ? refMsg.title || refMsg.body.slice(0, 32) : '';
         return `
-          <div class="msg-row ${isUser ? 'is-right' : 'is-left'}" data-msg-id="${escapeHtml(m.id)}">
-            <div class="chat-bubble ${isUser ? 'user' : 'assistant'}">
+          <div class="msg-row ${isUser ? 'is-right' : 'is-left'} ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
+            <div class="chat-bubble ${isUser ? 'user' : 'assistant'}" ${state.selectMode ? `data-select-row="${escapeHtml(m.id)}"` : ''}>
               ${refTitle ? `<div class="quote-ref">回复：${escapeHtml(refTitle)}</div>` : ''}
               <div>${formatLightMarkdown(m.body)}</div>
             </div>
             <div class="bubble-meta">
+              ${selectBox}
               <span>${isUser ? '我' : `哈基信使${m.meta?.model ? ` · ${escapeHtml(m.meta.model)}` : ''}`}</span>
               <span>${escapeHtml(formatShortTime(m.ts))}</span>
+              <button class="btn btn-sm btn-ghost" data-transfer-id="${escapeHtml(m.id)}">转存</button>
               <button class="btn btn-sm btn-danger" data-mark-action="delete" data-id="${escapeHtml(m.id)}">删</button>
             </div>
           </div>
@@ -638,6 +766,21 @@ function renderFeedView() {
       })
       .join('');
   }
+
+  const batchBarHtml = state.selectMode
+    ? `
+      <div class="batch-bar">
+        <span class="batch-count">已选 <strong>${selectedCount}</strong> 条</span>
+        <div class="batch-actions">
+          <button class="btn btn-sm" id="btn-select-all">全选当前</button>
+          <button class="btn btn-sm btn-ghost" id="btn-select-clear" ${selectedCount === 0 ? 'disabled' : ''}>清空</button>
+          <button class="btn btn-sm" id="btn-batch-template" ${selectedCount === 0 || state.preparingTransfer ? 'disabled' : ''}>合并转存</button>
+          <button class="btn btn-sm btn-primary" id="btn-batch-ai" ${selectedCount === 0 || state.preparingTransfer ? 'disabled' : ''}>${state.preparingTransfer ? '整理中…' : '✨ AI 整理分流'}</button>
+          <button class="btn btn-sm btn-ghost" id="btn-exit-select">退出</button>
+        </div>
+      </div>
+    `
+    : '';
 
   const replyTarget = state.replyToId ? msgMap.get(state.replyToId) : null;
   const chatEnabled = state.config?.chat?.provider && state.config.chat.provider !== 'none' && state.config.chat.hasApiKey;
@@ -649,6 +792,7 @@ function renderFeedView() {
 
   const composerHtml = `
     <footer class="composer">
+      ${batchBarHtml}
       ${
         replyTarget
           ? `<div class="reply-banner">
@@ -836,6 +980,95 @@ function renderSettingsView() {
   `;
 }
 
+function renderTransferModal() {
+  const m = state.transferModal;
+  if (!m) return '';
+  const needNote = m.target === 'scratchpad' || m.target === 'both';
+  const needMemory = m.target === 'memory' || m.target === 'both';
+  const notice = m.warning || (m.reason ? `AI 推荐理由：${m.reason}` : '');
+  const datalistHtml = m.knownWorkspaces.length
+    ? `<datalist id="pulse-workspace-list">${m.knownWorkspaces
+        .map((ws) => `<option value="${escapeHtml(ws)}"></option>`)
+        .join('')}</datalist>`
+    : '';
+
+  return `
+    <div class="modal-backdrop" id="transfer-backdrop">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="整理与转存预览">
+        <div class="modal-head">
+          <div>
+            <strong>整理与转存预览</strong>
+            <span class="badge badge-neutral" style="margin-left:6px;">${m.draftMode === 'ai' ? 'AI 归纳' : '零 Token 草稿'}</span>
+          </div>
+          <div class="card-tags">
+            <button class="btn btn-sm" id="btn-tf-ai" ${m.loadingAi || m.committing ? 'disabled' : ''}>${m.loadingAi ? 'AI 整理中…' : '✨ AI 整理'}</button>
+            <button class="btn btn-sm btn-ghost" id="btn-tf-close">✕</button>
+          </div>
+        </div>
+        <div class="modal-target-tabs">
+          <button class="mode-btn ${m.target === 'scratchpad' ? 'active' : ''}" data-tf-target="scratchpad">存哈基随笔</button>
+          <button class="mode-btn ${m.target === 'memory' ? 'active' : ''}" data-tf-target="memory">存哈基秘书</button>
+          <button class="mode-btn ${m.target === 'both' ? 'active' : ''}" data-tf-target="both">双写互绑</button>
+        </div>
+        ${notice ? `<div class="modal-notice ${m.warning ? 'is-warn' : ''}">${escapeHtml(notice)}</div>` : ''}
+        <div class="modal-body">
+          ${
+            needNote
+              ? `<div class="field">
+                  <label>随笔标题</label>
+                  <input class="input" id="tf-title" placeholder="简洁明确的随笔标题…" value="${escapeHtml(m.title)}" />
+                </div>`
+              : ''
+          }
+          ${
+            needMemory
+              ? `<div class="form-row">
+                  <div class="field" style="flex:2;">
+                    <label>一句话核心结论（写入哈基秘书）</label>
+                    <input class="input" id="tf-summary" placeholder="提炼后的核心经验或拍板结论…" value="${escapeHtml(m.summary)}" />
+                  </div>
+                  <div class="field" style="flex:1; min-width:120px;">
+                    <label>记忆分类</label>
+                    <select class="select" id="tf-category">
+                      <option value="note" ${m.category === 'note' ? 'selected' : ''}>note（笔记）</option>
+                      <option value="lesson" ${m.category === 'lesson' ? 'selected' : ''}>lesson（经验/踩坑）</option>
+                      <option value="decision" ${m.category === 'decision' ? 'selected' : ''}>decision（拍板决定）</option>
+                      <option value="architecture" ${m.category === 'architecture' ? 'selected' : ''}>architecture（架构）</option>
+                      <option value="workflow" ${m.category === 'workflow' ? 'selected' : ''}>workflow（流程）</option>
+                    </select>
+                  </div>
+                </div>`
+              : ''
+          }
+          <div class="form-row">
+            <div class="field">
+              <label>所属项目（可选，留空为全局）</label>
+              <input class="input" id="tf-workspace" list="pulse-workspace-list" placeholder="选择或输入工作区短名…" value="${escapeHtml(m.workspace)}" />
+              ${datalistHtml}
+            </div>
+            <div class="field">
+              <label>标签（逗号分隔）</label>
+              <input class="input" id="tf-tags" placeholder="如：哈基信使, Release" value="${escapeHtml(m.tagsText)}" />
+            </div>
+          </div>
+          <div class="field">
+            <label>整理正文 / 补充细节（Markdown）</label>
+            <textarea class="modal-textarea" id="tf-body" rows="6">${escapeHtml(m.body)}</textarea>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="tf-mark-read" ${m.markSignalsRead ? 'checked' : ''} />
+            <span>落盘后顺便将涉及的未读情报标为已读</span>
+          </label>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" id="btn-tf-cancel">取消</button>
+          <button class="btn btn-primary" id="btn-tf-commit" ${m.committing || m.loadingAi ? 'disabled' : ''}>${m.committing ? '写入中…' : '确认落盘'}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function render() {
   const root = document.getElementById('app');
   if (!root) return;
@@ -848,7 +1081,7 @@ function render() {
   else if (state.view === 'settings') bodyHtml = renderSettingsView();
   else bodyHtml = renderFeedView();
 
-  root.innerHTML = `<div class="app-frame">${renderTopbar()}<div class="content-stage" id="content-stage"><div class="content-shell">${bodyHtml}</div></div></div>${renderLayoutPopover()}`;
+  root.innerHTML = `<div class="app-frame">${renderTopbar()}<div class="content-stage" id="content-stage"><div class="content-shell">${bodyHtml}</div></div></div>${renderLayoutPopover()}${renderTransferModal()}`;
   applyLayoutVars();
   bindEvents();
 
@@ -1003,11 +1236,68 @@ function bindEvents() {
     });
   });
 
-  document.querySelectorAll('[data-handoff-scratch]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.getAttribute('data-handoff-scratch');
-      const msg = state.messages.find((m) => m.id === id);
-      if (msg) handleHandOffToSession(msg, 'scratchpad');
+  document.querySelectorAll('[data-transfer-id]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.getAttribute('data-transfer-id');
+      if (id) openTransferModal([id], false);
+    });
+  });
+
+  document.getElementById('btn-toggle-select')?.addEventListener('click', () => {
+    state.selectMode = !state.selectMode;
+    if (!state.selectMode) state.selectedIds.clear();
+    render();
+  });
+
+  document.getElementById('btn-exit-select')?.addEventListener('click', () => {
+    state.selectMode = false;
+    state.selectedIds.clear();
+    render();
+  });
+
+  document.getElementById('btn-select-all')?.addEventListener('click', () => {
+    state.messages.forEach((m) => {
+      if (m.id) state.selectedIds.add(m.id);
+    });
+    render();
+  });
+
+  document.getElementById('btn-select-clear')?.addEventListener('click', () => {
+    state.selectedIds.clear();
+    render();
+  });
+
+  document.getElementById('btn-batch-template')?.addEventListener('click', () => {
+    openTransferModal(Array.from(state.selectedIds), false);
+  });
+
+  document.getElementById('btn-batch-ai')?.addEventListener('click', () => {
+    openTransferModal(Array.from(state.selectedIds), true);
+  });
+
+  const toggleSelectId = (id) => {
+    if (!id) return;
+    if (state.selectedIds.has(id)) state.selectedIds.delete(id);
+    else state.selectedIds.add(id);
+    render();
+  };
+
+  document.querySelectorAll('[data-select-id]').forEach((chk) => {
+    chk.addEventListener('click', (e) => e.stopPropagation());
+    chk.addEventListener('change', (e) => {
+      const id = chk.getAttribute('data-select-id');
+      if (!id) return;
+      if (e.target.checked) state.selectedIds.add(id);
+      else state.selectedIds.delete(id);
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-select-row]').forEach((el) => {
+    el.addEventListener('click', () => {
+      if (!state.selectMode) return;
+      toggleSelectId(el.getAttribute('data-select-row'));
     });
   });
 
@@ -1016,11 +1306,47 @@ function bindEvents() {
       e.stopPropagation();
       const id = el.getAttribute('data-toggle-expand');
       if (!id) return;
+      if (state.selectMode && !el.classList.contains('card-head') && el.tagName !== 'BUTTON') {
+        toggleSelectId(id);
+        return;
+      }
       if (state.expandedIds.has(id)) state.expandedIds.delete(id);
       else state.expandedIds.add(id);
       render();
     });
   });
+
+  // 转存预览弹窗事件
+  document.querySelectorAll('[data-tf-target]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.transferModal) return;
+      readTransferModalInputs();
+      const target = btn.getAttribute('data-tf-target');
+      if (target) state.transferModal.target = target;
+      render();
+    });
+  });
+
+  ['tf-title', 'tf-summary', 'tf-category', 'tf-workspace', 'tf-tags', 'tf-body', 'tf-mark-read'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', readTransferModalInputs);
+    document.getElementById(id)?.addEventListener('change', readTransferModalInputs);
+  });
+
+  document.getElementById('btn-tf-ai')?.addEventListener('click', () => {
+    if (!state.transferModal) return;
+    openTransferModal(state.transferModal.sourceMessageIds, true);
+  });
+
+  const closeTransferModal = () => {
+    state.transferModal = null;
+    render();
+  };
+  document.getElementById('btn-tf-close')?.addEventListener('click', closeTransferModal);
+  document.getElementById('btn-tf-cancel')?.addEventListener('click', closeTransferModal);
+  document.getElementById('transfer-backdrop')?.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'transfer-backdrop') closeTransferModal();
+  });
+  document.getElementById('btn-tf-commit')?.addEventListener('click', handleCommitTransfer);
 
   document.querySelectorAll('[data-mark-action]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -1219,6 +1545,11 @@ async function boot() {
     render();
   });
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.transferModal) {
+      state.transferModal = null;
+      render();
+      return;
+    }
     if (e.key === 'Escape' && state.layoutOpen) {
       state.layoutOpen = false;
       render();
