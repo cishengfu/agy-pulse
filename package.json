@@ -1,16 +1,17 @@
 {
   "name": "agy-pulse",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "license": "MIT",
-  "description": "哈基信使（AGY Pulse）：Antigravity 零 Token 主动情报巡检、永久侧边栏消息流与三插件联动整理插件，支持双模对话与一键转存/AI 归纳分流至哈基随笔、哈基秘书",
+  "description": "哈基信使（AGY Pulse）：Antigravity 零 Token 多源主动情报巡检（GitHub/RSS/本地仓库与复查日程 + Gmail 受控入箱）、永久侧边栏消息流与三插件联动整理插件",
   "keywords": [
     "antigravity",
     "mcp",
     "mcp-apps",
     "pulse",
     "notifier",
-    "github"
+    "github",
+    "rss"
   ],
   "scripts": {
     "test": "node --test",

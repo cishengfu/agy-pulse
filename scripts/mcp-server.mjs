@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sendPulseChat, testChatConnection } from '../lib/chat.mjs';
+import { ingestGmailSignals } from '../lib/collectors/gmail.mjs';
 import { runPulsePoll } from '../lib/collectors/index.mjs';
 import { validateChatSettings } from '../lib/chat-settings.mjs';
 import { isMessageRef, messageRef, PublicError, redactPulseData, redactSecrets } from '../lib/redact.mjs';
@@ -13,6 +14,9 @@ import {
   organizeTransferWithAi,
 } from '../lib/transfer.mjs';
 import {
+  addLocalReminder,
+  addLocalRepo,
+  addRssFeed,
   addWatchItem,
   deleteMessage,
   ensureStore,
@@ -25,6 +29,9 @@ import {
   readChatCredentials,
   readSecrets,
   readState,
+  removeLocalReminder,
+  removeLocalRepo,
+  removeRssFeed,
   removeWatchItem,
   saveConfig,
   saveSecrets,
@@ -76,7 +83,7 @@ const TOOLS = [
     name: 'pulse_open',
     title: '哈基信使',
     description:
-      '打开哈基信使可视化侧边栏/分屏面板，浏览永久消息流、管理 GitHub 追更清单或配置原地直聊 API。所有参数均可选。',
+      '打开哈基信使可视化侧边栏/分屏面板，浏览永久消息流、管理 GitHub / RSS / 本地工作区与复查追踪清单，或配置原地直聊 API。所有参数均可选。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -138,10 +145,75 @@ const TOOLS = [
   {
     name: 'pulse_poll',
     description:
-      '立即执行一次零 Token 采集器巡检（检查 Watchlist GitHub Release 与本人参与的外部 Issue 新动态），并写入永久消息流。',
+      '立即执行一次零 Token 采集器巡检（检查 GitHub Release/Issue、RSS 订阅、本地 Git 仓库与到期复查提醒），并写入永久消息流。',
     inputSchema: {
       type: 'object',
       properties: {},
+    },
+  },
+  {
+    name: 'pulse_sources',
+    description:
+      '查看或管理哈基信使的多源采集配置：RSS 订阅源（支持关键词过滤）、本机 Git 仓库监控、到期复查提醒，以及各采集器开关。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'list',
+            'add_rss',
+            'remove_rss',
+            'add_local_repo',
+            'remove_local_repo',
+            'add_reminder',
+            'remove_reminder',
+            'toggle',
+          ],
+          description: '操作类型，默认 list。',
+        },
+        url: { type: 'string', description: 'RSS/Atom 订阅地址（add_rss / remove_rss）。' },
+        id: { type: 'string', description: '条目 ID（remove_rss / remove_reminder）。' },
+        title: { type: 'string', description: '订阅标题或复查提醒标题。' },
+        note: { type: 'string', description: '可选备注。' },
+        keywords: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选 RSS 关键词过滤列表（命中任一即推送）。',
+        },
+        path: { type: 'string', description: '本地 Git 仓库完整绝对路径（add_local_repo / remove_local_repo）。' },
+        name: { type: 'string', description: '本地仓库显示别名。' },
+        dirtyAfterHours: { type: 'integer', description: '未提交改动持续多少小时后提醒（默认 12，0..720）。' },
+        dueDate: { type: 'string', description: '到期复查日期 YYYY-MM-DD（add_reminder）。' },
+        workspace: { type: 'string', description: '可选关联工作区短名（add_reminder）。' },
+        collector: {
+          type: 'string',
+          enum: ['github', 'rss', 'local', 'gmail'],
+          description: '要开关的采集器名称（toggle 时必填）。',
+        },
+        enabled: { type: 'boolean', description: '开关状态（toggle 时必填）。' },
+      },
+    },
+  },
+  {
+    name: 'pulse_ingest',
+    description:
+      '受控入箱通道：将主会话或定时任务通过官方 gmail 插件只读筛选后的重要邮件摘要安全投递到哈基信使时间线（自动按 messageId/主题去重，禁止投递验证码或重置密码链接）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: {
+          type: 'string',
+          enum: ['gmail'],
+          description: '受控入箱来源，当前固定为 gmail。',
+        },
+        items: {
+          type: 'array',
+          items: { type: 'object' },
+          description: '1 至 20 条筛选后的邮件摘要对象（含 subject，及可选 from / account / summary / category / messageId / receivedAt / url）。',
+        },
+      },
+      required: ['source', 'items'],
     },
   },
   {
@@ -236,6 +308,45 @@ const TOOLS = [
         autoDiscoverMyIssues: { type: 'boolean' },
         myIssueLookbackDays: { type: 'integer' },
         includeOwnRepoIssues: { type: 'boolean' },
+      },
+      required: ['action'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'pulse_ui_sources',
+    description: '（仅面板调用）增删 RSS 订阅、本地 Git 仓库、到期复查提醒或切换各采集器开关。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'add_rss',
+            'remove_rss',
+            'add_local_repo',
+            'remove_local_repo',
+            'add_reminder',
+            'remove_reminder',
+            'toggle',
+          ],
+        },
+        url: { type: 'string' },
+        id: { type: 'string' },
+        title: { type: 'string' },
+        note: { type: 'string' },
+        keywords: { type: 'array', items: { type: 'string' } },
+        path: { type: 'string' },
+        name: { type: 'string' },
+        dirtyAfterHours: { type: 'integer' },
+        dueDate: { type: 'string' },
+        workspace: { type: 'string' },
+        collector: { type: 'string', enum: ['github', 'rss', 'local', 'gmail'] },
+        enabled: { type: 'boolean' },
       },
       required: ['action'],
     },
@@ -398,7 +509,13 @@ function validateToolArgs(name, args) {
     const value = args[field];
     let valid;
     if (schema.type === 'integer') valid = Number.isSafeInteger(value);
-    else if (schema.type === 'array') valid = Array.isArray(value) && value.every((v) => typeof v === 'string');
+    else if (schema.type === 'array') {
+      valid = Array.isArray(value) && (
+        schema.items?.type === 'object'
+          ? value.every((v) => v && typeof v === 'object' && !Array.isArray(v))
+          : value.every((v) => typeof v === 'string')
+      );
+    }
     else valid = typeof value === schema.type;
     if (!valid || (schema.enum && !schema.enum.includes(value))) {
       throw new PublicError(`参数 ${field} 的类型或取值无效。`);
@@ -479,11 +596,25 @@ function buildUiSnapshot(dataDir, opts = {}) {
   const rawState = readState(dataDir);
   // v0.1.0 could persist arbitrary gh stderr in both of these fields. Return
   // only a known diagnostic category or a locally formatted count summary.
-  const categories = ['GitHub CLI 超时，已终止子进程。', 'GitHub 认证失败或权限不足。',
-    'GitHub 资源不存在。', '未检测到 gh CLI，请安装后执行 gh auth login。', 'GitHub API 请求失败。'];
+  const categories = [
+    'GitHub CLI 超时，已终止子进程。',
+    'GitHub 认证失败或权限不足。',
+    'GitHub 资源不存在。',
+    '未检测到 gh CLI，请安装后执行 gh auth login。',
+    'GitHub API 请求失败。',
+    'RSS 订阅地址无效或被安全策略拦截。',
+    'RSS 抓取超时。',
+    'RSS 响应体积超过 1 MiB 限制。',
+    'RSS 抓取或解析失败。',
+    '未检测到 git CLI。',
+    '本地目录不存在或不是 Git 仓库。',
+    'Git 检查超时。',
+    '本地 Git 状态检查失败。',
+  ];
   const lastPollError = rawState.lastPollError ?
     (categories.find((msg) => rawState.lastPollError.endsWith(msg)) || '上次巡检有异常，可重新巡检查看。') : '';
-  const lastPollSummary = /^巡检 \d+ 个仓库、\d+ 条 Issue，(?:新增 \d+ 条动态|暂无新动态)。$/u.test(rawState.lastPollSummary)
+  const summaryRe = /^巡检 (?:\d+ 个数据源|\d+ 个仓库、\d+ 条 Issue(?:、\d+ 个 RSS 源)?(?:、\d+ 个本地仓库、\d+ 条复查提醒)?|\d+ 个 RSS 源(?:、\d+ 个本地仓库、\d+ 条复查提醒)?|\d+ 个本地仓库、\d+ 条复查提醒)，(?:新增 \d+ 条动态|暂无新动态)。$/u;
+  const lastPollSummary = summaryRe.test(rawState.lastPollSummary)
     ? rawState.lastPollSummary : lastPollError;
   return {
     view,
@@ -650,6 +781,86 @@ async function handleToolCall(name, args = {}) {
       lines.push(`- \`${w.repo}\`${w.note ? ` — ${w.note}` : ''}`);
     }
     return textResult(lines.join('\n'));
+  }
+
+  if (name === 'pulse_sources' || name === 'pulse_ui_sources') {
+    const action = typeof args.action === 'string' ? args.action.trim() : 'list';
+    let actionInfo = null;
+    if (action === 'add_rss') {
+      if (!args.url?.trim()) throw new PublicError('请填写 RSS/Atom 订阅地址。');
+      actionInfo = addRssFeed(dataDir, {
+        url: args.url,
+        title: args.title,
+        note: args.note,
+        keywords: args.keywords,
+      });
+    } else if (action === 'remove_rss') {
+      actionInfo = removeRssFeed(dataDir, args.id || args.url || '');
+    } else if (action === 'add_local_repo') {
+      if (!args.path?.trim()) throw new PublicError('请填写本地仓库完整绝对路径。');
+      actionInfo = addLocalRepo(dataDir, {
+        path: args.path,
+        name: args.name,
+        note: args.note,
+        dirtyAfterHours: args.dirtyAfterHours,
+      });
+    } else if (action === 'remove_local_repo') {
+      actionInfo = removeLocalRepo(dataDir, args.path || args.name || '');
+    } else if (action === 'add_reminder') {
+      actionInfo = addLocalReminder(dataDir, {
+        title: args.title || '',
+        dueDate: args.dueDate || '',
+        note: args.note,
+        workspace: args.workspace,
+      });
+    } else if (action === 'remove_reminder') {
+      actionInfo = removeLocalReminder(dataDir, args.id || '');
+    } else if (action === 'toggle') {
+      if (!args.collector || typeof args.enabled !== 'boolean') {
+        throw new PublicError('切换采集器开关需同时提供 collector 与 enabled。');
+      }
+      if (args.collector === 'github') {
+        saveConfig(dataDir, { github: { enabled: args.enabled } });
+      } else {
+        saveConfig(dataDir, { collectors: { [args.collector]: { enabled: args.enabled } } });
+      }
+      actionInfo = { collector: args.collector, enabled: args.enabled };
+    }
+
+    if (name === 'pulse_ui_sources') {
+      const snap = buildUiSnapshot(dataDir, { view: 'watchlist' });
+      const payload = { ...snap, actionInfo };
+      return appResult(JSON.stringify(payload), payload);
+    }
+
+    const cfg = readConfig(dataDir);
+    if (action === 'list') {
+      const rss = cfg.collectors.rss;
+      const local = cfg.collectors.local;
+      const lines = [
+        `哈基信使多源采集配置：`,
+        `- GitHub 巡检：${cfg.github.enabled !== false ? '开启' : '关闭'}（Watchlist ${cfg.watchlist.length} 项）`,
+        `- RSS 长尾雷达：${rss.enabled ? '开启' : '关闭'}（${rss.feeds.length} 个订阅源）`,
+        ...rss.feeds.map((f) => `  • [${f.id}] ${f.title || f.url} (${f.url})${f.keywords.length ? `｜关键词：${f.keywords.join(', ')}` : ''}`),
+        `- 本地工作区 & 复查哨兵：${local.enabled ? '开启' : '关闭'}（${local.repos.length} 个仓库，${local.reminders.length} 条复查提醒）`,
+        ...local.repos.map((r) => `  • 仓库 ${r.name}：\`${r.path}\`（脏目录阈值 ${r.dirtyAfterHours}h）`),
+        ...local.reminders.map((r) => `  • 复查 [${r.id}] ${r.dueDate} — ${r.title}${r.workspace ? ` (${r.workspace})` : ''}`),
+        `- Gmail 受控入箱：${cfg.collectors.gmail.enabled !== false ? '开启' : '关闭'}（通过 pulse_ingest 接收官方 gmail 插件投递）`,
+      ];
+      return textResult(lines.join('\n'));
+    }
+
+    return textResult(`已更新多源采集配置（${action}）。`);
+  }
+
+  if (name === 'pulse_ingest') {
+    if (args.source !== 'gmail') {
+      throw new PublicError('当前仅支持 gmail 受控入箱。');
+    }
+    const res = ingestGmailSignals(dataDir, args.items);
+    return textResult(
+      `Gmail 受控入箱完成：新增 ${res.insertedCount} 条，去重跳过 ${res.skippedCount} 条。`
+    );
   }
 
   if (name === 'pulse_ui_snapshot') {

@@ -31,6 +31,16 @@ const state = {
   draftText: '',
   watchRepoInput: '',
   watchNoteInput: '',
+  rssUrlInput: '',
+  rssTitleInput: '',
+  rssKeywordsInput: '',
+  localRepoPathInput: '',
+  localRepoNameInput: '',
+  localDirtyHoursInput: '12',
+  remTitleInput: '',
+  remDueDateInput: '',
+  remWorkspaceInput: '',
+  remNoteInput: '',
   settingsForm: null,
   testResultMsg: '',
   toast: '',
@@ -51,7 +61,7 @@ const state = {
   },
 };
 
-const app = new App({ name: 'agy-pulse', version: '0.2.0' }, {});
+const app = new App({ name: 'agy-pulse', version: '0.3.0' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -455,6 +465,10 @@ async function handleCommitTransfer() {
 function sourceBadgeLabel(msg) {
   if (msg.source === 'github-release') return { label: 'GitHub Release', shortLabel: '新版', cls: '' };
   if (msg.source === 'github-issue') return { label: 'Issue 动态', shortLabel: '回复', cls: 'issue' };
+  if (msg.source === 'rss') return { label: 'RSS 追更', shortLabel: 'RSS', cls: 'rss' };
+  if (msg.source === 'local-git') return { label: '本地仓库', shortLabel: 'Git', cls: 'local' };
+  if (msg.source === 'local-reminder') return { label: '到期复查', shortLabel: '复查', cls: 'reminder' };
+  if (msg.source === 'gmail') return { label: 'Gmail 哨兵', shortLabel: '邮件', cls: 'gmail' };
   return { label: msg.source || '动态', shortLabel: '动态', cls: '' };
 }
 
@@ -684,7 +698,8 @@ function renderFeedView() {
 
           if (!isExpanded) {
             const brief = buildConversationalBrief(m);
-            const repoInBrief = m.meta?.repo && brief.toLowerCase().includes(m.meta.repo.toLowerCase());
+            const subTag = m.meta?.repo || m.meta?.feedTitle || m.meta?.repoName || m.meta?.from || '';
+            const subTagInBrief = subTag && brief.toLowerCase().includes(subTag.toLowerCase());
             return `
               <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
                 <div class="signal-bubble ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}" data-toggle-expand="${escapeHtml(m.id)}">
@@ -693,7 +708,7 @@ function renderFeedView() {
                       ${selectBox}
                       ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
                       <span class="source-chip ${badge.cls}">${escapeHtml(badge.shortLabel)}</span>
-                      ${m.meta?.repo && !repoInBrief ? `<span class="badge badge-neutral">${escapeHtml(m.meta.repo)}</span>` : ''}
+                      ${subTag && !subTagInBrief ? `<span class="badge badge-neutral">${escapeHtml(subTag)}</span>` : ''}
                       ${m.pinned ? '<span class="badge badge-neutral">置顶</span>' : ''}
                     </div>
                     <span class="card-time">${escapeHtml(formatShortTime(m.ts))}</span>
@@ -709,6 +724,7 @@ function renderFeedView() {
           }
 
           const link = webLink(m.url);
+          const detailTag = m.meta?.repo || m.meta?.feedTitle || m.meta?.repoName || m.meta?.from || m.meta?.dueDate || '';
           return `
             <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
               <div class="signal-card is-expanded ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}">
@@ -717,7 +733,7 @@ function renderFeedView() {
                     ${selectBox}
                     ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
                     <span class="source-chip ${badge.cls}">${escapeHtml(badge.label)}</span>
-                    ${m.meta?.repo ? `<span class="badge badge-neutral">${escapeHtml(m.meta.repo)}</span>` : ''}
+                    ${detailTag ? `<span class="badge badge-neutral">${escapeHtml(detailTag)}</span>` : ''}
                     ${m.pinned ? '<span class="badge badge-neutral">置顶</span>' : ''}
                   </div>
                   <div class="card-tags">
@@ -816,9 +832,13 @@ function renderFeedView() {
 }
 
 function renderWatchlistView() {
-  const cfg = state.config || { watchlist: [], github: {} };
+  const cfg = state.config || { watchlist: [], github: {}, collectors: {} };
   const latestMap = state.pollState?.repoLatestRelease || {};
   const gh = cfg.github || {};
+  const collectors = cfg.collectors || {};
+  const rss = collectors.rss || { enabled: false, feeds: [] };
+  const local = collectors.local || { enabled: false, repos: [], reminders: [] };
+  const gmail = collectors.gmail || { enabled: true };
 
   return `
     <main class="main-scroll">
@@ -882,13 +902,131 @@ function renderWatchlistView() {
       </section>
 
       <section class="panel-section">
-        <h3 class="section-title">后续可扩展信号源（已预留采集器槽位）</h3>
-        <p class="section-sub">当前 V1 已打通 GitHub 零 Token 追更；后续可按需零返工接入：</p>
-        <div class="chip-row">
-          <span class="badge badge-neutral">Gmail 安全/授权与通知哨兵（预留）</span>
-          <span class="badge badge-neutral">动画/游戏官网长尾 RSS 雷达（预留）</span>
-          <span class="badge badge-neutral">本机工作区 Git 未推改动哨兵（预留）</span>
+        <div class="modal-head">
+          <h3 class="section-title">RSS / Atom 长尾兴趣雷达（零 Token）</h3>
+          <label class="checkbox-row" style="font-size:12px;">
+            <input type="checkbox" id="chk-rss-enabled" ${rss.enabled ? 'checked' : ''} />
+            <span>启用 RSS 巡检</span>
+          </label>
         </div>
+        <p class="section-sub">订阅动画/游戏官网、作品连载或技术博客；填入关键词（逗号分隔）时仅在命中时推送。</p>
+        <div class="form-row">
+          <div class="field" style="flex:2;">
+            <input class="input" id="rss-url-input" placeholder="https://example.com/feed.xml" value="${escapeHtml(state.rssUrlInput)}" />
+          </div>
+          <div class="field">
+            <input class="input" id="rss-title-input" placeholder="可选别名" value="${escapeHtml(state.rssTitleInput)}" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <input class="input" id="rss-keywords-input" placeholder="可选关键词过滤（如：汉化, Release, 1.0）" value="${escapeHtml(state.rssKeywordsInput)}" />
+          </div>
+          <button class="btn btn-primary" id="btn-rss-add">添加订阅</button>
+        </div>
+        <div class="watch-list">
+          ${
+            (rss.feeds || []).length === 0
+              ? '<div class="section-sub">暂无 RSS 订阅源。</div>'
+              : rss.feeds
+                  .map(
+                    (f) => `
+                      <div class="watch-item">
+                        <div>
+                          <div class="watch-repo">${escapeHtml(f.title || f.url)}</div>
+                          <div class="watch-note">${escapeHtml(f.url)}${f.keywords?.length ? ` · 关键词：${escapeHtml(f.keywords.join(', '))}` : ''}</div>
+                        </div>
+                        <button class="btn btn-sm btn-danger" data-rss-remove="${escapeHtml(f.id || f.url)}">移除</button>
+                      </div>
+                    `
+                  )
+                  .join('')
+          }
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <div class="modal-head">
+          <h3 class="section-title">本机工作区 Git 与到期复查哨兵（零 Token）</h3>
+          <label class="checkbox-row" style="font-size:12px;">
+            <input type="checkbox" id="chk-local-enabled" ${local.enabled ? 'checked' : ''} />
+            <span>启用本地巡检</span>
+          </label>
+        </div>
+        <p class="section-sub">监控指定本机仓库未推送提交或超时未提交改动（防刷屏），以及按日期触发复查提醒。</p>
+        <div class="form-row">
+          <div class="field" style="flex:2;">
+            <input class="input" id="local-repo-path-input" placeholder="本地仓库完整绝对路径（如 C:\\Users\\...\\repo）" value="${escapeHtml(state.localRepoPathInput)}" />
+          </div>
+          <div class="field">
+            <input class="input" id="local-repo-name-input" placeholder="可选别名" value="${escapeHtml(state.localRepoNameInput)}" />
+          </div>
+          <div class="field" style="max-width:110px;">
+            <input class="input" id="local-dirty-hours-input" type="number" min="0" max="720" placeholder="脏目录小时" value="${escapeHtml(state.localDirtyHoursInput)}" title="未提交改动持续多少小时后提醒" />
+          </div>
+          <button class="btn btn-primary" id="btn-local-repo-add">监控仓库</button>
+        </div>
+        <div class="watch-list">
+          ${
+            (local.repos || []).length === 0
+              ? '<div class="section-sub">暂无本地 Git 监控仓库。</div>'
+              : local.repos
+                  .map(
+                    (r) => `
+                      <div class="watch-item">
+                        <div>
+                          <div class="watch-repo">${escapeHtml(r.name)} <span class="badge badge-neutral">脏目录 ≥ ${r.dirtyAfterHours}h</span></div>
+                          <div class="watch-note">${escapeHtml(r.path)}</div>
+                        </div>
+                        <button class="btn btn-sm btn-danger" data-local-repo-remove="${escapeHtml(r.path)}">移除</button>
+                      </div>
+                    `
+                  )
+                  .join('')
+          }
+        </div>
+        <div class="form-row" style="margin-top:4px;">
+          <div class="field" style="flex:2;">
+            <input class="input" id="rem-title-input" placeholder="到期复查事项（如：复查 custom-agent 4倍扣额政策）" value="${escapeHtml(state.remTitleInput)}" />
+          </div>
+          <div class="field" style="max-width:150px;">
+            <input class="input" id="rem-date-input" placeholder="YYYY-MM-DD" value="${escapeHtml(state.remDueDateInput)}" />
+          </div>
+          <div class="field">
+            <input class="input" id="rem-workspace-input" placeholder="可选工作区" value="${escapeHtml(state.remWorkspaceInput)}" />
+          </div>
+          <button class="btn" id="btn-rem-add">添加复查</button>
+        </div>
+        <div class="watch-list">
+          ${
+            (local.reminders || []).length === 0
+              ? '<div class="section-sub">暂无到期复查提醒。</div>'
+              : local.reminders
+                  .map(
+                    (r) => `
+                      <div class="watch-item">
+                        <div>
+                          <div class="watch-repo">${escapeHtml(r.dueDate)} · ${escapeHtml(r.title)}</div>
+                          ${r.workspace || r.note ? `<div class="watch-note">${escapeHtml([r.workspace, r.note].filter(Boolean).join(' · '))}</div>` : ''}
+                        </div>
+                        <button class="btn btn-sm btn-danger" data-rem-remove="${escapeHtml(r.id)}">移除</button>
+                      </div>
+                    `
+                  )
+                  .join('')
+          }
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <div class="modal-head">
+          <h3 class="section-title">Gmail 重要邮件受控入箱</h3>
+          <label class="checkbox-row" style="font-size:12px;">
+            <input type="checkbox" id="chk-gmail-enabled" ${gmail.enabled !== false ? 'checked' : ''} />
+            <span>允许受控入箱</span>
+          </label>
+        </div>
+        <p class="section-sub">不保存本机邮箱密码；可在主会话或 <code>/schedule</code> 中让 Antigravity 调官方 <code>gmail</code> 插件只读筛选重要安全/账单/GitHub 邮件后，通过 <code>pulse_ingest</code> 投递到这里（自动过滤验证码/重置链接）。</p>
       </section>
     </main>
   `;
@@ -1428,6 +1566,143 @@ function bindEvents() {
   document.getElementById('chk-auto-issues')?.addEventListener('change', saveGithubWatchOpts);
   document.getElementById('chk-own-repo-issues')?.addEventListener('change', saveGithubWatchOpts);
   document.getElementById('sel-lookback-days')?.addEventListener('change', saveGithubWatchOpts);
+
+  // RSS / Local / Gmail 多源采集事件
+  document.getElementById('rss-url-input')?.addEventListener('input', (e) => { state.rssUrlInput = e.target.value; });
+  document.getElementById('rss-title-input')?.addEventListener('input', (e) => { state.rssTitleInput = e.target.value; });
+  document.getElementById('rss-keywords-input')?.addEventListener('input', (e) => { state.rssKeywordsInput = e.target.value; });
+  document.getElementById('local-repo-path-input')?.addEventListener('input', (e) => { state.localRepoPathInput = e.target.value; });
+  document.getElementById('local-repo-name-input')?.addEventListener('input', (e) => { state.localRepoNameInput = e.target.value; });
+  document.getElementById('local-dirty-hours-input')?.addEventListener('input', (e) => { state.localDirtyHoursInput = e.target.value; });
+  document.getElementById('rem-title-input')?.addEventListener('input', (e) => { state.remTitleInput = e.target.value; });
+  document.getElementById('rem-date-input')?.addEventListener('input', (e) => { state.remDueDateInput = e.target.value; });
+  document.getElementById('rem-workspace-input')?.addEventListener('input', (e) => { state.remWorkspaceInput = e.target.value; });
+
+  const toggleSource = async (collector, enabled, label) => {
+    try {
+      const { payload } = await callAppTool('pulse_ui_sources', { action: 'toggle', collector, enabled });
+      applySnapshot(payload);
+      showToast(`${label}已${enabled ? '开启' : '关闭'}`);
+    } catch (err) {
+      showToast(err?.message || '切换失败');
+    }
+  };
+  document.getElementById('chk-rss-enabled')?.addEventListener('change', (e) => toggleSource('rss', Boolean(e.target.checked), 'RSS 巡检'));
+  document.getElementById('chk-local-enabled')?.addEventListener('change', (e) => toggleSource('local', Boolean(e.target.checked), '本地巡检'));
+  document.getElementById('chk-gmail-enabled')?.addEventListener('change', (e) => toggleSource('gmail', Boolean(e.target.checked), 'Gmail 受控入箱'));
+
+  document.getElementById('btn-rss-add')?.addEventListener('click', async () => {
+    const url = state.rssUrlInput.trim();
+    if (!url) {
+      showToast('请输入 RSS/Atom 订阅地址');
+      return;
+    }
+    const keywords = state.rssKeywordsInput
+      .split(/[,，\n]/)
+      .map((k) => k.trim())
+      .filter(Boolean);
+    try {
+      const { payload } = await callAppTool('pulse_ui_sources', {
+        action: 'add_rss',
+        url,
+        title: state.rssTitleInput.trim(),
+        keywords,
+      });
+      state.rssUrlInput = '';
+      state.rssTitleInput = '';
+      state.rssKeywordsInput = '';
+      applySnapshot(payload);
+      showToast('已添加 RSS 订阅并开启巡检');
+    } catch (err) {
+      showToast(err?.message || '添加订阅失败');
+    }
+  });
+
+  document.querySelectorAll('[data-rss-remove]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const id = btn.getAttribute('data-rss-remove');
+        const { payload } = await callAppTool('pulse_ui_sources', { action: 'remove_rss', id });
+        applySnapshot(payload);
+        showToast('已移除 RSS 订阅');
+      } catch (err) {
+        showToast(err?.message || '移除失败');
+      }
+    });
+  });
+
+  document.getElementById('btn-local-repo-add')?.addEventListener('click', async () => {
+    const repoPath = state.localRepoPathInput.trim();
+    if (!repoPath) {
+      showToast('请输入本地 Git 仓库完整路径');
+      return;
+    }
+    const dirtyHours = Number(state.localDirtyHoursInput);
+    try {
+      const { payload } = await callAppTool('pulse_ui_sources', {
+        action: 'add_local_repo',
+        path: repoPath,
+        name: state.localRepoNameInput.trim(),
+        ...(Number.isFinite(dirtyHours) ? { dirtyAfterHours: Math.round(dirtyHours) } : {}),
+      });
+      state.localRepoPathInput = '';
+      state.localRepoNameInput = '';
+      applySnapshot(payload);
+      showToast('已添加本地仓库监控');
+    } catch (err) {
+      showToast(err?.message || '添加仓库失败');
+    }
+  });
+
+  document.querySelectorAll('[data-local-repo-remove]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const repoPath = btn.getAttribute('data-local-repo-remove');
+        const { payload } = await callAppTool('pulse_ui_sources', { action: 'remove_local_repo', path: repoPath });
+        applySnapshot(payload);
+        showToast('已移除本地仓库监控');
+      } catch (err) {
+        showToast(err?.message || '移除失败');
+      }
+    });
+  });
+
+  document.getElementById('btn-rem-add')?.addEventListener('click', async () => {
+    const title = state.remTitleInput.trim();
+    const dueDate = state.remDueDateInput.trim();
+    if (!title || !dueDate) {
+      showToast('请填写复查标题和 YYYY-MM-DD 日期');
+      return;
+    }
+    try {
+      const { payload } = await callAppTool('pulse_ui_sources', {
+        action: 'add_reminder',
+        title,
+        dueDate,
+        workspace: state.remWorkspaceInput.trim(),
+      });
+      state.remTitleInput = '';
+      state.remDueDateInput = '';
+      state.remWorkspaceInput = '';
+      applySnapshot(payload);
+      showToast('已添加到期复查提醒');
+    } catch (err) {
+      showToast(err?.message || '添加复查失败');
+    }
+  });
+
+  document.querySelectorAll('[data-rem-remove]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const id = btn.getAttribute('data-rem-remove');
+        const { payload } = await callAppTool('pulse_ui_sources', { action: 'remove_reminder', id });
+        applySnapshot(payload);
+        showToast('已移除复查提醒');
+      } catch (err) {
+        showToast(err?.message || '移除失败');
+      }
+    });
+  });
 
   // Settings 事件
   const readSettingsInputs = () => {

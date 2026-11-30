@@ -3,7 +3,7 @@
   <h1>哈基信使 · AGY Pulse</h1>
   <p>Antigravity 六号位家族插件：零 Token 主动情报巡检、永久侧边栏消息流与双模对话</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.2.0-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.3.0-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/collector-zero%20token-purple?style=flat-square" alt="zero-token" />
@@ -14,9 +14,11 @@
 
 ## 核心特性
 
-- **零 Token 主动采集（V1：GitHub 双管齐下）**
-  - **Watchlist 仓库 Release 追更**：把关心的开源项目（支持 `owner/repo` 或完整 GitHub URL）加入追踪清单，自动捕获新版 Release 摘要与直达链接。
-  - **外部 Issue 自动追踪 + 顺藤摸瓜**：基于本机已登录的 `gh` CLI 自动扫描你近期参与过的外部仓库 Issue 新评论或关闭状态，并顺手核查对应外部仓库最近 60 天内是否有新版 Release。
+- **零 Token 多源主动采集（GitHub + RSS + 本地仓库与复查 + Gmail 受控入箱）**
+  - **GitHub Watchlist & 外部 Issue 自动追踪**：追踪关注仓库新版 Release；基于本机已登录 `gh` CLI 扫描近期参与的外部 Issue 新评论/关闭状态，并顺藤摸瓜核查最近 60 天内的新版 Release。
+  - **RSS / Atom 长尾兴趣雷达（`rss`）**：零依赖原生解析 RSS 2.0 / Atom 1.0，支持可选关键词过滤（仅命中关键词才推送）、SSRF 内网/重定向拦截、1 MiB 体积限制与首次订阅 3 条基线防刷屏。
+  - **本机工作区 Git 与到期复查哨兵（`local`）**：纯只读 `git` 检测指定仓库「领先远端未推送」与「超时未提交脏工作区」（默认持续 ≥ 12 小时才报，防写代码途中刷屏），并支持 `YYYY-MM-DD` 到期复查日期提醒。
+  - **Gmail 受控入箱（`gmail` / `pulse_ingest`）**：不在本机保存邮箱密码或裸连 IMAP；由主会话或 `/schedule` 调官方 `gmail` 插件只读筛选重要安全/账单/GitHub 邮件后安全投递入箱（严格过滤非 `mail.google.com` 链接并按 `messageId` 去重）。
   - **进程内静默定时 + 手动单次脚本**：MCP Server 默认每 60 分钟后台零 Token 静默巡检一次；也可随时点击面板「立即巡检」或运行 `npm run poll`。
 - **dot 风格永久侧边栏消息流（双模对话 + 版面自由避让）**
   - 默认以 **dot 式口语短气泡**推送播报，点击气泡原地同宽展开完整正文、来源注记与全套操作栏；
@@ -62,12 +64,10 @@ node scripts/install.mjs
 npm run poll
 ```
 
-## 后续可插拔 Collector 路线图（V1.5 / V2 预留门）
+## 架构留门与刻意暂缓项
 
-已在 `config.json`、`messages.jsonl` 统一信封与 `lib/collectors/index.mjs` 中预留标准扩展槽位：
-- `gmail`：账号安全提醒、应用授权变动、重要账单与 GitHub 邮件通知哨兵
-- `rss`：长尾兴趣雷达（动画官网、作品连载、技术博客 RSS，撞上节点时唤醒）
-- `local`：本机工作区 Git 未推送改动、版本更新与定时复查哨兵
+- **已实装可插拔槽位**：`lib/collectors/index.mjs` 已注册 `github`、`rss`、`local`，并通过 `pulse_ingest` 暴露标准受控入箱接口（当前开启 `source: "gmail"`）。
+- **刻意暂缓**：暂不内置原生 TLS 直连 IMAP 与应用专用密码存储（避免引入代理/弱加密维护面与凭据风险）；未来若有其他官方只读插件（如日程/工单）需要推入时间线，可直接复用 `pulse_ingest` 枚举扩展。
 
 ## 🐱 哈基开源插件家族与联动
 
