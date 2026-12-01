@@ -1457,6 +1457,23 @@ function renderTransferModal() {
   `;
 }
 
+function scrollFeedToBottom(rootEl) {
+  const apply = () => {
+    const scroller = rootEl?.querySelector?.('.main-scroll');
+    if (scroller) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+  };
+  apply();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (state.view === 'feed' && !state.loading) {
+        apply();
+      }
+    });
+  }
+}
+
 function render() {
   const root = document.getElementById('app');
   if (!root) return;
@@ -1476,10 +1493,10 @@ function render() {
   state._lastRenderedView = state.view;
   const nextScroller = root.querySelector('.main-scroll');
   if (state.view === 'feed' && state.shouldScrollBottom) {
-    if (nextScroller) {
-      nextScroller.scrollTop = nextScroller.scrollHeight;
+    if (!state.loading) {
+      scrollFeedToBottom(root);
+      state.shouldScrollBottom = false;
     }
-    state.shouldScrollBottom = false;
   } else if (prevScrollTop !== null && nextScroller) {
     nextScroller.scrollTop = prevScrollTop;
   }
@@ -1491,6 +1508,9 @@ function bindEvents() {
       const target = btn.getAttribute('data-nav');
       if (target && target !== state.view) {
         state.view = target;
+        if (target === 'feed') {
+          state.shouldScrollBottom = true;
+        }
         if (target === 'settings' && state.config) {
           syncSettingsFormFromConfig(state.config);
         }
@@ -2185,6 +2205,10 @@ async function boot() {
   const caps = app.getHostCapabilities() || {};
   state.canSendMessage = Boolean(caps.message);
   state.canOpenLinks = Boolean(caps.openLinks);
+  if (state.hydratedFromToolResult) {
+    state.shouldScrollBottom = true;
+    render();
+  }
 
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', () => {
@@ -2213,8 +2237,6 @@ async function boot() {
           showToast(err?.message || '加载失败');
           render();
         });
-      } else {
-        render();
       }
     }, 350);
   }
