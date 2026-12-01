@@ -116,6 +116,31 @@ export function formatHookCommand(execPath, relativeScript) {
 }
 
 /**
+ * 解析当前 Node 运行时（兼容普通 node 与 Antigravity 内置 agy-node）。
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [execPath]
+ */
+export function resolveNodeRuntime(env = process.env, execPath = process.execPath) {
+  if (env?.ELECTRON_RUN_AS_NODE !== '1') {
+    return { mcpCommand: execPath, mcpEnvExtra: {}, hookExecPath: execPath };
+  }
+  let hookExecPath = 'agy-node';
+  if (process.platform === 'win32') {
+    const appData = env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    const candidate = path.join(appData, 'Antigravity', 'bin', 'agy-node.cmd');
+    const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+    if (stat && !stat.isSymbolicLink() && stat.isFile()) {
+      hookExecPath = candidate;
+    }
+  }
+  return {
+    mcpCommand: execPath,
+    mcpEnvExtra: { ELECTRON_RUN_AS_NODE: '1' },
+    hookExecPath,
+  };
+}
+
+/**
  * 将哈基信使安装到指定 Antigravity 插件目录，并幂等初始化独立数据目录。
  * @param {{ targetDir?: string, dataDir?: string }} [opts]
  */
@@ -180,6 +205,7 @@ export function installPlugin(opts = {}) {
   checkChildPath(targetDir, 'mcp_config.json', 'file');
   checkChildPath(targetDir, 'hooks.json', 'file');
 
+  const runtime = resolveNodeRuntime();
   const mcpServerPath = path.join(targetDir, 'scripts', 'mcp-server.mjs');
   const mcpPath = path.join(targetDir, 'mcp_config.json');
   const hooksPath = path.join(targetDir, 'hooks.json');
@@ -190,18 +216,23 @@ export function installPlugin(opts = {}) {
   for (const name of ['pulse_open', 'pulse_inbox', 'pulse_poll', 'pulse_watchlist']) {
     ownTools[name] = { ...section(ownTools[name]), eager: true };
   }
+  const nextEnv = {
+    ...section(ownServer.env),
+    AGY_PULSE_HOME: dataDir,
+    ...runtime.mcpEnvExtra,
+  };
+  if (!runtime.mcpEnvExtra.ELECTRON_RUN_AS_NODE) {
+    delete nextEnv.ELECTRON_RUN_AS_NODE;
+  }
   const mcpConfig = {
     ...previous,
     mcpServers: {
       ...previousServers,
       'agy-pulse': {
         ...ownServer,
-        command: process.execPath,
+        command: runtime.mcpCommand,
         args: [mcpServerPath],
-        env: {
-          ...section(ownServer.env),
-          AGY_PULSE_HOME: dataDir,
-        },
+        env: nextEnv,
         tools: ownTools,
       },
     },
@@ -212,14 +243,14 @@ export function installPlugin(opts = {}) {
   if (!Array.isArray(previousStart)) throw new Error('现有 SessionStart 格式无效。');
   const previousPre = ownHooks.PreInvocation ?? [];
   if (!Array.isArray(previousPre)) throw new Error('现有 PreInvocation 格式无效。');
-  const startCommand = formatHookCommand(process.execPath, 'scripts/hook-session-start.mjs');
+  const startCommand = formatHookCommand(runtime.hookExecPath, 'scripts/hook-session-start.mjs');
   const isStartCommand = (entry) =>
     entry?.type === 'command' && typeof entry.command === 'string' && /(?:^|\s)scripts\/hook-session-start\.mjs$/.test(entry.command);
   const startEntry = { type: 'command', command: startCommand, timeout: 10 };
   const startHooks = previousStart.map((entry) => (isStartCommand(entry) ? { ...entry, ...startEntry } : entry));
   if (!previousStart.some(isStartCommand)) startHooks.push(startEntry);
 
-  const preCommand = formatHookCommand(process.execPath, 'scripts/hook-pre-invocation.mjs');
+  const preCommand = formatHookCommand(runtime.hookExecPath, 'scripts/hook-pre-invocation.mjs');
   const isPreCommand = (entry) =>
     entry?.type === 'command' && typeof entry.command === 'string' && /(?:^|\s)scripts\/hook-pre-invocation\.mjs$/.test(entry.command);
   const preEntry = { type: 'command', command: preCommand, timeout: 5 };

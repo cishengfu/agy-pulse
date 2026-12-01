@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "pluginRoot": ".",
+  "categories": ["automation", "productivity"],
+  "tags": ["antigravity", "pulse", "notifier", "github", "rss", "mcp-app"],
+  "platforms": ["win32", "darwin", "linux"],
+  "releaseAsset": "agy-pulse.tar.gz"
+}

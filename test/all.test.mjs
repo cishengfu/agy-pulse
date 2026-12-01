@@ -24,7 +24,7 @@ import {
   saveSecrets,
   updateMessage,
 } from '../lib/store.mjs';
-import { installPlugin } from '../scripts/install.mjs';
+import { installPlugin, resolveNodeRuntime } from '../scripts/install.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -534,5 +534,27 @@ test('9. installPlugin 安装脚本：文件完整性与 mcp_config/hooks 生成
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('10. resolveNodeRuntime 在 agy-node 模式下正确生成 MCP 与 Hook 运行时信息', () => {
+  const normal = resolveNodeRuntime({}, '/usr/bin/node');
+  assert.deepEqual(normal, {
+    mcpCommand: '/usr/bin/node',
+    mcpEnvExtra: {},
+    hookExecPath: '/usr/bin/node',
+  });
+
+  const missingAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-pulse-rt-'));
+  try {
+    const agyMode = resolveNodeRuntime(
+      { ELECTRON_RUN_AS_NODE: '1', APPDATA: missingAppData },
+      'C:\\Fake\\Antigravity.exe'
+    );
+    assert.equal(agyMode.mcpCommand, 'C:\\Fake\\Antigravity.exe');
+    assert.deepEqual(agyMode.mcpEnvExtra, { ELECTRON_RUN_AS_NODE: '1' });
+    assert.equal(agyMode.hookExecPath, 'agy-node');
+  } finally {
+    fs.rmSync(missingAppData, { recursive: true, force: true });
   }
 });

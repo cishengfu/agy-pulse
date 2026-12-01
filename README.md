@@ -3,7 +3,7 @@
   <h1>哈基信使 · AGY Pulse</h1>
   <p>Antigravity 六号位家族插件：零 Token 主动情报巡检、永久侧边栏消息流与双模对话</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.3.0-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.3.1-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/collector-zero%20token-purple?style=flat-square" alt="zero-token" />
@@ -43,11 +43,21 @@
 
 ## 安装与开发命令
 
-> 🤖 **懒人一键安装**：直接把下面这句话发给 Antigravity，让 Agent 替你克隆、验测并装好：
+### 方式一：AGY Market 一键安装（推荐）
+在 **AGY Market** 侧边栏搜索 `agy-pulse`（哈基信使）一键安装，或运行：
+```bash
+npx --yes github:azwosile/agy-market add https://github.com/cishengfu/agy-pulse
+```
+
+### 方式二：一句话发给 Antigravity AI 自安装
+> 🤖 **懒人一键安装**：直接把下面这句话发给 Antigravity，让 Agent 按 [`INSTALL_AGENT.md`](./INSTALL_AGENT.md) 替你克隆、验测并装好：
 > ```text
-> 请帮我把 https://github.com/cishengfu/agy-pulse 克隆到本地，先跑完 node --test test/all.test.mjs 确认全绿，再运行 node scripts/install.mjs 完成安装（仓库已内置构建好的 ui/pulse.html，无需额外 npm install）。
+> 请阅读 https://github.com/cishengfu/agy-pulse 的 INSTALL_AGENT.md，帮我克隆到本地跑完测试并完成安装（仓库已内置 ui/pulse.html，无需额外 npm install）。
 > ```
 
+### 方式三：Windows 双击 `install.bat`（免装 Node.js）或命令行
+- **Windows 双击安装包**：下载或克隆仓库后，直接双击根目录 **`install.bat`**（自动复用 Antigravity 内置 `agy-node`，无需单独安装 Node.js）。
+- **命令行安装与开发**：
 ```bash
 git clone https://github.com/cishengfu/agy-pulse.git
 cd agy-pulse

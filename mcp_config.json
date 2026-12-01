@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "agy-pulse": {
+      "command": "node",
+      "args": [
+        "scripts/mcp-server.mjs"
+      ],
+      "tools": {
+        "pulse_open": {
+          "eager": true
+        },
+        "pulse_inbox": {
+          "eager": true
+        },
+        "pulse_poll": {
+          "eager": true
+        },
+        "pulse_watchlist": {
+          "eager": true
+        }
+      }
+    }
+  }
+}
