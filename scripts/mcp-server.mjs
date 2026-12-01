@@ -13,8 +13,10 @@ import {
   commitTransfer,
   listKnownWorkspaces,
   organizeTransferWithAi,
+  sendMessageToEngineer,
 } from '../lib/transfer.mjs';
 import {
+  addBilibiliSource,
   addLocalReminder,
   addLocalRepo,
   addRssFeed,
@@ -31,6 +33,7 @@ import {
   readChatCredentials,
   readSecrets,
   readState,
+  removeBilibiliSource,
   removeLocalReminder,
   removeLocalRepo,
   removeRssFeed,
@@ -170,12 +173,16 @@ const TOOLS = [
             'remove_local_repo',
             'add_reminder',
             'remove_reminder',
+            'add_bilibili',
+            'remove_bilibili',
             'toggle',
           ],
           description: '操作类型，默认 list。',
         },
         url: { type: 'string', description: 'RSS/Atom 订阅地址（add_rss / remove_rss）。' },
-        id: { type: 'string', description: '条目 ID（remove_rss / remove_reminder）。' },
+        id: { type: 'string', description: '条目 ID（remove_rss / remove_reminder / remove_bilibili）。' },
+        target: { type: 'string', description: 'B 站公开收藏夹链接/media_id 或合集链接（add_bilibili / remove_bilibili）。' },
+        kind: { type: 'string', enum: ['auto', 'fav', 'season'], description: 'B 站公开源类型（auto / fav / season）。' },
         title: { type: 'string', description: '订阅标题或复查提醒标题。' },
         note: { type: 'string', description: '可选备注。' },
         keywords: {
@@ -190,7 +197,7 @@ const TOOLS = [
         workspace: { type: 'string', description: '可选关联工作区短名（add_reminder）。' },
         collector: {
           type: 'string',
-          enum: ['github', 'rss', 'local', 'gmail'],
+          enum: ['github', 'rss', 'local', 'gmail', 'bilibili'],
           description: '要开关的采集器名称（toggle 时必填）。',
         },
         enabled: { type: 'boolean', description: '开关状态（toggle 时必填）。' },
@@ -335,11 +342,15 @@ const TOOLS = [
             'remove_local_repo',
             'add_reminder',
             'remove_reminder',
+            'add_bilibili',
+            'remove_bilibili',
             'toggle',
           ],
         },
         url: { type: 'string' },
         id: { type: 'string' },
+        target: { type: 'string' },
+        kind: { type: 'string', enum: ['auto', 'fav', 'season'] },
         title: { type: 'string' },
         note: { type: 'string' },
         keywords: { type: 'array', items: { type: 'string' } },
@@ -348,7 +359,7 @@ const TOOLS = [
         dirtyAfterHours: { type: 'integer' },
         dueDate: { type: 'string' },
         workspace: { type: 'string' },
-        collector: { type: 'string', enum: ['github', 'rss', 'local', 'gmail'] },
+        collector: { type: 'string', enum: ['github', 'rss', 'local', 'gmail', 'bilibili'] },
         enabled: { type: 'boolean' },
       },
       required: ['action'],
@@ -461,6 +472,24 @@ const TOOLS = [
         query: { type: 'string' },
       },
       required: ['target'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'pulse_ui_send_engineer',
+    description: '（仅面板调用）将指定信使消息安全入队至哈基工程师待消化学习队列（sourceType=pulse）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        messageId: { type: 'string' },
+        filter: { type: 'string' },
+        query: { type: 'string' },
+      },
+      required: ['messageId'],
     },
     _meta: {
       ui: {
@@ -629,7 +658,8 @@ function buildUiSnapshot(dataDir, opts = {}) {
   ];
   const lastPollError = rawState.lastPollError ?
     (categories.find((msg) => rawState.lastPollError.endsWith(msg)) || '上次巡检有异常，可重新巡检查看。') : '';
-  const summaryRe = /^巡检 (?:\d+ 个数据源|\d+ 个仓库、\d+ 条 Issue(?:、\d+ 个 RSS 源)?(?:、\d+ 个本地仓库、\d+ 条复查提醒)?|\d+ 个 RSS 源(?:、\d+ 个本地仓库、\d+ 条复查提醒)?|\d+ 个本地仓库、\d+ 条复查提醒)，(?:新增 \d+ 条动态|暂无新动态)。$/u;
+  const summaryRe =
+    /^巡检 (?:\d+ 个数据源|(?:\d+ 个仓库、\d+ 条 Issue|\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源)(?:、(?:\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源))*?)，(?:新增 \d+ 条动态|暂无新动态)。$/u;
   const lastPollSummary = summaryRe.test(rawState.lastPollSummary)
     ? rawState.lastPollSummary : lastPollError;
   return {
@@ -832,6 +862,16 @@ async function handleToolCall(name, args = {}) {
       });
     } else if (action === 'remove_reminder') {
       actionInfo = removeLocalReminder(dataDir, args.id || '');
+    } else if (action === 'add_bilibili') {
+      if (!args.target?.trim()) throw new PublicError('请填写 B 站公开收藏夹或合集链接 / ID。');
+      actionInfo = addBilibiliSource(dataDir, {
+        target: args.target,
+        kind: args.kind || 'auto',
+        title: args.title,
+        note: args.note,
+      });
+    } else if (action === 'remove_bilibili') {
+      actionInfo = removeBilibiliSource(dataDir, args.id || args.target || '');
     } else if (action === 'toggle') {
       if (!args.collector || typeof args.enabled !== 'boolean') {
         throw new PublicError('切换采集器开关需同时提供 collector 与 enabled。');
@@ -854,6 +894,7 @@ async function handleToolCall(name, args = {}) {
     if (action === 'list') {
       const rss = cfg.collectors.rss;
       const local = cfg.collectors.local;
+      const bili = cfg.collectors.bilibili || { enabled: false, sources: [] };
       const lines = [
         `哈基信使多源采集配置：`,
         `- GitHub 巡检：${cfg.github.enabled !== false ? '开启' : '关闭'}（Watchlist ${cfg.watchlist.length} 项）`,
@@ -862,6 +903,8 @@ async function handleToolCall(name, args = {}) {
         `- 本地工作区 & 复查哨兵：${local.enabled ? '开启' : '关闭'}（${local.repos.length} 个仓库，${local.reminders.length} 条复查提醒）`,
         ...local.repos.map((r) => `  • 仓库 ${r.name}：\`${r.path}\`（脏目录阈值 ${r.dirtyAfterHours}h）`),
         ...local.reminders.map((r) => `  • 复查 [${r.id}] ${r.dueDate} — ${r.title}${r.workspace ? ` (${r.workspace})` : ''}`),
+        `- B 站公开雷达（零 Cookie）：${bili.enabled ? '开启' : '关闭'}（${bili.sources.length} 个公开源）`,
+        ...bili.sources.map((s) => `  • [${s.id}] (${s.kind === 'season' ? '合集' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}`),
         `- Gmail 受控入箱：${cfg.collectors.gmail.enabled !== false ? '开启' : '关闭'}（通过 pulse_ingest 接收官方 gmail 插件投递）`,
       ];
       return textResult(lines.join('\n'));
@@ -1076,6 +1119,14 @@ async function handleToolCall(name, args = {}) {
     });
     const snap = buildUiSnapshot(dataDir, { filter: args.filter || 'all', query: args.query || '' });
     const payload = { ...snap, transferResult };
+    return appResult(JSON.stringify(payload), payload);
+  }
+
+  if (name === 'pulse_ui_send_engineer') {
+    const resolvedId = resolvePresentedIds(dataDir, [args.messageId.trim()])[0];
+    const engineerResult = sendMessageToEngineer(dataDir, resolvedId);
+    const snap = buildUiSnapshot(dataDir, { filter: args.filter || 'all', query: args.query || '' });
+    const payload = { ...snap, engineerResult };
     return appResult(JSON.stringify(payload), payload);
   }
 

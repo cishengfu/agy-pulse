@@ -47,6 +47,10 @@ const state = {
   remDueDateInput: '',
   remWorkspaceInput: '',
   remNoteInput: '',
+  biliTargetInput: '',
+  biliTitleInput: '',
+  biliNoteInput: '',
+  sendingEngineerId: '',
   settingsForm: null,
   testResultMsg: '',
   toast: '',
@@ -74,7 +78,7 @@ function invalidateSnapshot() {
   state.lastRevision = '';
 }
 
-const app = new App({ name: 'agy-pulse', version: '0.3.0' }, {});
+const app = new App({ name: 'agy-pulse', version: '0.4.0' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -663,6 +667,7 @@ function sourceBadgeLabel(msg) {
   if (msg.source === 'local-git') return { label: '本地仓库', shortLabel: 'Git', cls: 'local' };
   if (msg.source === 'local-reminder') return { label: '到期复查', shortLabel: '复查', cls: 'reminder' };
   if (msg.source === 'gmail') return { label: 'Gmail 哨兵', shortLabel: '邮件', cls: 'gmail' };
+  if (msg.source === 'bilibili') return { label: 'B 站公开源', shortLabel: 'B站', cls: 'bili' };
   return { label: msg.source || '动态', shortLabel: '动态', cls: '' };
 }
 
@@ -896,7 +901,7 @@ function renderFeedView() {
 
           if (!isExpanded) {
             const brief = buildConversationalBrief(m);
-            const subTag = m.meta?.repo || m.meta?.feedTitle || m.meta?.repoName || m.meta?.from || '';
+            const subTag = m.meta?.repo || m.meta?.feedTitle || m.meta?.sourceName || m.meta?.repoName || m.meta?.from || '';
             const subTagInBrief = subTag && brief.toLowerCase().includes(subTag.toLowerCase());
             return `
               <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
@@ -922,7 +927,8 @@ function renderFeedView() {
           }
 
           const link = webLink(m.url);
-          const detailTag = m.meta?.repo || m.meta?.feedTitle || m.meta?.repoName || m.meta?.from || m.meta?.dueDate || '';
+          const detailTag = m.meta?.repo || m.meta?.feedTitle || m.meta?.sourceName || m.meta?.repoName || m.meta?.from || m.meta?.dueDate || '';
+          const isSendingEng = state.sendingEngineerId === m.id;
           return `
             <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
               <div class="signal-card is-expanded ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}">
@@ -945,6 +951,7 @@ function renderFeedView() {
                   ${link ? `<button class="btn btn-sm" data-open-url="${escapeHtml(link)}">打开链接 ↗</button>` : ''}
                   <button class="btn btn-sm" data-reply-id="${escapeHtml(m.id)}">引用回复</button>
                   <button class="btn btn-sm" data-transfer-id="${escapeHtml(m.id)}">转存</button>
+                  <button class="btn btn-sm" data-send-engineer="${escapeHtml(m.id)}" ${isSendingEng ? 'disabled' : ''}>${isSendingEng ? '入队中…' : '送去学习'}</button>
                   ${
                     state.canSendMessage
                       ? `<button class="btn btn-sm" data-handoff-chat="${escapeHtml(m.id)}">展开深聊</button>`
@@ -1036,6 +1043,7 @@ function renderWatchlistView() {
   const collectors = cfg.collectors || {};
   const rss = collectors.rss || { enabled: false, feeds: [] };
   const local = collectors.local || { enabled: false, repos: [], reminders: [] };
+  const bili = collectors.bilibili || { enabled: false, sources: [] };
   const gmail = collectors.gmail || { enabled: true };
 
   return `
@@ -1208,6 +1216,50 @@ function renderWatchlistView() {
                           ${r.workspace || r.note ? `<div class="watch-note">${escapeHtml([r.workspace, r.note].filter(Boolean).join(' · '))}</div>` : ''}
                         </div>
                         <button class="btn btn-sm btn-danger" data-rem-remove="${escapeHtml(r.id)}">移除</button>
+                      </div>
+                    `
+                  )
+                  .join('')
+          }
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <div class="modal-head">
+          <h3 class="section-title">B 站公开收藏夹 / 合集雷达（零 Cookie）</h3>
+          <label class="checkbox-row" style="font-size:12px;">
+            <input type="checkbox" id="chk-bili-enabled" ${bili.enabled ? 'checked' : ''} />
+            <span>启用 B 站巡检</span>
+          </label>
+        </div>
+        <p class="section-sub">仅走免 Cookie 公开只读接口（支持公开收藏夹链接 / <code>media_id</code> 与 UP 主合集链接）；追 UP 主全量投稿请用上方 RSS 雷达。</p>
+        <div class="form-row">
+          <div class="field" style="flex:2;">
+            <input class="input" id="bili-target-input" placeholder="公开收藏夹链接、media_id 或 UP 主合集链接" value="${escapeHtml(state.biliTargetInput)}" />
+          </div>
+          <div class="field">
+            <input class="input" id="bili-title-input" placeholder="可选别名" value="${escapeHtml(state.biliTitleInput)}" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <input class="input" id="bili-note-input" placeholder="可选备注（如：Unity / 插件灵感）" value="${escapeHtml(state.biliNoteInput)}" />
+          </div>
+          <button class="btn btn-primary" id="btn-bili-add">添加 B 站源</button>
+        </div>
+        <div class="watch-list">
+          ${
+            (bili.sources || []).length === 0
+              ? '<div class="section-sub">暂无 B 站公开追踪源。</div>'
+              : bili.sources
+                  .map(
+                    (s) => `
+                      <div class="watch-item">
+                        <div>
+                          <div class="watch-repo">${escapeHtml(s.title || s.targetId)} <span class="badge badge-neutral">${s.kind === 'season' ? '合集' : '收藏夹'}</span></div>
+                          <div class="watch-note">${escapeHtml(s.canonicalUrl || s.targetId)}${s.note ? ` · ${escapeHtml(s.note)}` : ''}</div>
+                        </div>
+                        <button class="btn btn-sm btn-danger" data-bili-remove="${escapeHtml(s.id)}">移除</button>
                       </div>
                     `
                   )
@@ -1586,6 +1638,36 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll('[data-send-engineer]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = btn.getAttribute('data-send-engineer');
+      if (!id || state.sendingEngineerId) return;
+      state.sendingEngineerId = id;
+      render();
+      try {
+        invalidateSnapshot();
+        const { payload } = await callAppTool('pulse_ui_send_engineer', {
+          messageId: id,
+          filter: state.filter,
+          query: state.query,
+        });
+        applySnapshot(payload);
+        const res = payload?.engineerResult;
+        if (res?.duplicate) {
+          showToast(`已在工程师待学队列（${res.id}）`);
+        } else {
+          showToast(`已送入哈基工程师待学队列（${res?.id || '成功'}）`);
+        }
+      } catch (err) {
+        showToast(err?.message || '送去学习失败');
+      } finally {
+        state.sendingEngineerId = '';
+        render();
+      }
+    });
+  });
+
   document.getElementById('btn-toggle-select')?.addEventListener('click', () => {
     state.selectMode = !state.selectMode;
     if (!state.selectMode) state.selectedIds.clear();
@@ -1782,6 +1864,9 @@ function bindEvents() {
   document.getElementById('rem-title-input')?.addEventListener('input', (e) => { state.remTitleInput = e.target.value; });
   document.getElementById('rem-date-input')?.addEventListener('input', (e) => { state.remDueDateInput = e.target.value; });
   document.getElementById('rem-workspace-input')?.addEventListener('input', (e) => { state.remWorkspaceInput = e.target.value; });
+  document.getElementById('bili-target-input')?.addEventListener('input', (e) => { state.biliTargetInput = e.target.value; });
+  document.getElementById('bili-title-input')?.addEventListener('input', (e) => { state.biliTitleInput = e.target.value; });
+  document.getElementById('bili-note-input')?.addEventListener('input', (e) => { state.biliNoteInput = e.target.value; });
 
   const toggleSource = async (collector, enabled, label) => {
     try {
@@ -1795,7 +1880,46 @@ function bindEvents() {
   };
   document.getElementById('chk-rss-enabled')?.addEventListener('change', (e) => toggleSource('rss', Boolean(e.target.checked), 'RSS 巡检'));
   document.getElementById('chk-local-enabled')?.addEventListener('change', (e) => toggleSource('local', Boolean(e.target.checked), '本地巡检'));
+  document.getElementById('chk-bili-enabled')?.addEventListener('change', (e) => toggleSource('bilibili', Boolean(e.target.checked), 'B 站公开巡检'));
   document.getElementById('chk-gmail-enabled')?.addEventListener('change', (e) => toggleSource('gmail', Boolean(e.target.checked), 'Gmail 受控入箱'));
+
+  document.getElementById('btn-bili-add')?.addEventListener('click', async () => {
+    const target = state.biliTargetInput.trim();
+    if (!target) {
+      showToast('请填写 B 站公开收藏夹链接 / media_id 或 UP 主合集链接');
+      return;
+    }
+    try {
+      invalidateSnapshot();
+      const { payload } = await callAppTool('pulse_ui_sources', {
+        action: 'add_bilibili',
+        target,
+        title: state.biliTitleInput.trim(),
+        note: state.biliNoteInput.trim(),
+      });
+      state.biliTargetInput = '';
+      state.biliTitleInput = '';
+      state.biliNoteInput = '';
+      applySnapshot(payload);
+      showToast('已添加 B 站公开源并开启巡检');
+    } catch (err) {
+      showToast(err?.message || '添加 B 站源失败');
+    }
+  });
+
+  document.querySelectorAll('[data-bili-remove]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        invalidateSnapshot();
+        const id = btn.getAttribute('data-bili-remove');
+        const { payload } = await callAppTool('pulse_ui_sources', { action: 'remove_bilibili', id });
+        applySnapshot(payload);
+        showToast('已移除 B 站公开源');
+      } catch (err) {
+        showToast(err?.message || '移除失败');
+      }
+    });
+  });
 
   document.getElementById('btn-rss-add')?.addEventListener('click', async () => {
     const url = state.rssUrlInput.trim();

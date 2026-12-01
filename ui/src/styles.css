@@ -638,6 +638,11 @@ textarea {
   color: #dc2626;
 }
 
+.source-chip.bili {
+  background: rgba(251, 114, 153, 0.14);
+  color: #e0527b;
+}
+
 .unread-dot {
   width: 7px;
   height: 7px;

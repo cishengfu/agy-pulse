@@ -40,7 +40,7 @@ test('无未读与缺少 conversationId 时静默，且不创建 notify-state.js
   assert.equal(fs.existsSync(statePath), false);
 });
 
-test('首次来信报信且不泄露远端标题/仓库元数据；同批未读单会话不刷屏；新未读再提醒；已读即静默', (t) => {
+test('首次来信报信且不泄露远端标题/仓库元数据；全局去重防跨窗与同会话刷屏；已读发唯一一次静默撤单', (t) => {
   const dir = makeTempDir(t);
   const first = appendMessage(dir, {
     kind: 'signal',
@@ -53,15 +53,20 @@ test('首次来信报信且不泄露远端标题/仓库元数据；同批未读�
   assert.equal(r1.emit, true);
   assert.equal(r1.unreadCount, 1);
   assert.equal(r1.newCount, 1);
+  assert.match(r1.systemMessage, /仅限本轮一次性提醒/);
+  assert.match(r1.systemMessage, /严禁在后续新轮次/);
+  assert.match(r1.systemMessage, /留一个空行/);
   assert.match(r1.systemMessage, /有新的消息来啦！给你放到信箱里了！/);
   assert.match(r1.systemMessage, /1 条未读/);
   assert.doesNotMatch(r1.systemMessage, /secret-remote-release-title|private-owner\/secret-repo/);
 
-  // 同一批未读再次触发时静默防刷屏
+  // 同一批未读再次触发（无论同会话还是新会话）均静默防刷屏
   const r2 = evaluatePreInvocationNotice(dir, { conversationId: 'conv-1' });
   assert.equal(r2.emit, false);
+  const rOtherConv = evaluatePreInvocationNotice(dir, { conversationId: 'conv-2' });
+  assert.equal(rOtherConv.emit, false);
 
-  // 中途再来 1 条未读，同一会话应再次轻提醒并告知新增与总数
+  // 中途再来 1 条未读，应再次轻提醒并告知新增与总数
   appendMessage(dir, { kind: 'signal', title: 'second-release', read: false });
   const r3 = evaluatePreInvocationNotice(dir, { conversationId: 'conv-1' });
   assert.equal(r3.emit, true);
@@ -75,16 +80,29 @@ test('首次来信报信且不泄露远端标题/仓库元数据；同批未读�
   const r4 = evaluatePreInvocationNotice(dir, { conversationId: 'conv-1' });
   assert.equal(r4.emit, false);
 
-  // 全部标已读后清空该会话游标并静默，后续再来新消息可重新提醒
+  // 全部标已读后：未曾收过提醒的会话静默；曾收过提醒的会话收到唯一一次静默撤单
   markAllRead(dir);
+  const rNever = evaluatePreInvocationNotice(dir, { conversationId: 'conv-never' });
+  assert.equal(rNever.emit, false);
+
+  const rCleared = evaluatePreInvocationNotice(dir, { conversationId: 'conv-1' });
+  assert.equal(rCleared.emit, true);
+  assert.equal(rCleared.unreadCount, 0);
+  assert.equal(rCleared.newCount, 0);
+  assert.match(rCleared.systemMessage, /状态撤单/);
+  assert.doesNotMatch(rCleared.systemMessage, /有新的消息来啦/);
+
+  const savedAfterClear = JSON.parse(fs.readFileSync(path.join(dir, NOTIFY_STATE_FILENAME), 'utf8'));
+  assert.equal(Object.hasOwn(savedAfterClear.conversations, 'conv-1'), false);
+  assert.deepEqual(savedAfterClear.globalNotifiedIds, []);
+  assert.equal(savedAfterClear.latestUnread.count, 0);
+
+  // 同一会话紧接着再调用即永久静默
   const r5 = evaluatePreInvocationNotice(dir, { conversationId: 'conv-1' });
   assert.equal(r5.emit, false);
   assert.equal(r5.unreadCount, 0);
 
-  const savedAfterClear = JSON.parse(fs.readFileSync(path.join(dir, NOTIFY_STATE_FILENAME), 'utf8'));
-  assert.equal(Object.hasOwn(savedAfterClear.conversations, 'conv-1'), false);
-  assert.equal(savedAfterClear.latestUnread.count, 0);
-
+  // 后续再来新消息可重新提醒
   appendMessage(dir, { kind: 'signal', title: 'third-release', read: false });
   const r6 = evaluatePreInvocationNotice(dir, { conversationId: 'conv-1' });
   assert.equal(r6.emit, true);
@@ -95,9 +113,9 @@ test('首次来信报信且不泄露远端标题/仓库元数据；同批未读�
 test('notify-state.json 损坏自动容错，且超过 50 个会话自动裁剪', (t) => {
   const dir = makeTempDir(t);
   fs.writeFileSync(path.join(dir, NOTIFY_STATE_FILENAME), '{corrupt-json', 'utf8');
-  appendMessage(dir, { kind: 'signal', title: 'msg-1', read: false });
 
   for (let i = 0; i < MAX_NOTIFY_CONVERSATIONS + 5; i++) {
+    appendMessage(dir, { kind: 'signal', title: `msg-${i}`, read: false });
     const res = evaluatePreInvocationNotice(
       dir,
       { conversationId: `conv-${String(i).padStart(3, '0')}` },
@@ -111,6 +129,39 @@ test('notify-state.json 损坏自动容错，且超过 50 个会话自动裁剪'
   assert.equal(keys.length, MAX_NOTIFY_CONVERSATIONS);
   assert.equal(keys.includes('conv-000'), false);
   assert.equal(keys.includes(`conv-${String(MAX_NOTIFY_CONVERSATIONS + 4).padStart(3, '0')}`), true);
+});
+
+test('兼容旧版 notify-state.json（无 globalNotifiedIds 与 activeNotice 字段）并执行跨会话去重与撤单', (t) => {
+  const dir = makeTempDir(t);
+  const first = appendMessage(dir, { kind: 'signal', title: 'legacy-msg', read: false }).message;
+  const statePath = path.join(dir, NOTIFY_STATE_FILENAME);
+  fs.writeFileSync(
+    statePath,
+    JSON.stringify({
+      schemaVersion: 1,
+      conversations: {
+        'conv-old': {
+          notifiedIds: [first.id],
+          updatedAt: '2026-12-01T10:00:00.000Z',
+        },
+      },
+      latestUnread: { count: 1, updatedAt: '2026-12-01T10:00:00.000Z' },
+    }),
+    'utf8'
+  );
+
+  // 新会话不会对旧版已提醒消息重复报信
+  const rNew = evaluatePreInvocationNotice(dir, { conversationId: 'conv-new' });
+  assert.equal(rNew.emit, false);
+
+  // 全部标已读后，旧会话收到唯一一次静默撤单，随后永久静默
+  markAllRead(dir);
+  const rOldCleared = evaluatePreInvocationNotice(dir, { conversationId: 'conv-old' });
+  assert.equal(rOldCleared.emit, true);
+  assert.match(rOldCleared.systemMessage, /状态撤单/);
+
+  const rOldAgain = evaluatePreInvocationNotice(dir, { conversationId: 'conv-old' });
+  assert.equal(rOldAgain.emit, false);
 });
 
 test('installPlugin 合并写入 PreInvocation（保留已有条目并校验坏格式）且已安装钩子端到端可跑通', (t) => {
