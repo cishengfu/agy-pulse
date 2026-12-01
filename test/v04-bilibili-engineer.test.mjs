@@ -310,3 +310,91 @@ test('4. MCP 真进程端到端验证 pulse_sources (bilibili) 与 pulse_ui_send
   const inboxFiles = fs.readdirSync(path.join(engineerDir, 'inbox')).filter((f) => f.endsWith('.json'));
   assert.equal(inboxFiles.length, 1);
 });
+
+test('5. withEngineerDataLock 自动清理同 PID 残留 .lock 防止常驻 MCP 自锁', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-v04-lock-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const pulseDir = path.join(tmp, 'pulse');
+  const engineerDir = path.join(tmp, 'engineer');
+  fs.mkdirSync(engineerDir, { recursive: true });
+  // 模拟上次瞬时解锁失败或同 PID 重启后残留的当前进程 PID 锁文件
+  fs.writeFileSync(path.join(engineerDir, '.lock'), `${process.pid}\n`, 'utf8');
+
+  const inserted = appendMessage(pulseDir, {
+    role: 'pulse',
+    kind: 'signal',
+    source: 'bilibili',
+    dedupeKey: 'bili:lock:BV1LockFix',
+    title: '自锁回归验证视频',
+    body: '验证同 PID 残留锁不会导致永久死锁',
+    url: 'https://www.bilibili.com/video/BV1LockFix',
+  });
+
+  const res = sendMessageToEngineer(pulseDir, inserted.message.id, { engineerDir });
+  assert.equal(res.ok, true);
+  assert.equal(fs.existsSync(path.join(engineerDir, '.lock')), false);
+  assert.equal(fs.existsSync(res.filePath), true);
+});
+
+test('6. sendMessageToEngineer 允许根目录为目录联接/符号链接，但仍拦截 inbox 子目录符号链接', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-v04-junc-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const pulseDir = path.join(tmp, 'pulse');
+  const realEngDir = path.join(tmp, 'real-engineer');
+  const linkEngDir = path.join(tmp, 'link-engineer');
+  fs.mkdirSync(realEngDir, { recursive: true });
+
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  try {
+    fs.symlinkSync(realEngDir, linkEngDir, linkType);
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+      t.skip('当前环境无权创建目录符号链接/Junction');
+      return;
+    }
+    throw err;
+  }
+
+  const inserted = appendMessage(pulseDir, {
+    role: 'pulse',
+    kind: 'signal',
+    source: 'bilibili',
+    dedupeKey: 'bili:junc:BV1JuncOk',
+    title: '根目录 Junction 兼容验证',
+    body: '允许数据根目录使用目录联接同步',
+    url: 'https://www.bilibili.com/video/BV1JuncOk',
+  });
+
+  const res = sendMessageToEngineer(pulseDir, inserted.message.id, { engineerDir: linkEngDir });
+  assert.equal(res.ok, true);
+  assert.equal(fs.existsSync(path.join(realEngDir, 'inbox', `${res.id}.json`)), true);
+
+  // 子目录 inbox 若被替换为符号链接仍必须拦截
+  const badEngDir = path.join(tmp, 'bad-engineer');
+  const evilTarget = path.join(tmp, 'evil-target');
+  fs.mkdirSync(badEngDir, { recursive: true });
+  fs.mkdirSync(evilTarget, { recursive: true });
+  try {
+    fs.symlinkSync(evilTarget, path.join(badEngDir, 'inbox'), linkType);
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EACCES') return;
+    throw err;
+  }
+
+  const inserted2 = appendMessage(pulseDir, {
+    role: 'pulse',
+    kind: 'signal',
+    source: 'bilibili',
+    dedupeKey: 'bili:junc:BV1JuncBad',
+    title: '子目录符号链接拦截验证',
+    body: '不应写入恶意符号链接子目录',
+    url: 'https://www.bilibili.com/video/BV1JuncBad',
+  });
+
+  assert.throws(
+    () => sendMessageToEngineer(pulseDir, inserted2.message.id, { engineerDir: badEngDir }),
+    /inbox 目录异常|符号链接|超出数据根目录/
+  );
+});

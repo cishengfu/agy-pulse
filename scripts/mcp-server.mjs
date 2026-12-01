@@ -1123,7 +1123,9 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === 'pulse_ui_send_engineer') {
-    const resolvedId = resolvePresentedIds(dataDir, [args.messageId.trim()])[0];
+    const rawMsgId = typeof args.messageId === 'string' ? args.messageId.trim() : '';
+    if (!rawMsgId) throw new PublicError('缺少要投递的消息 ID。');
+    const resolvedId = resolvePresentedIds(dataDir, [rawMsgId])[0];
     const engineerResult = sendMessageToEngineer(dataDir, resolvedId);
     const snap = buildUiSnapshot(dataDir, { filter: args.filter || 'all', query: args.query || '' });
     const payload = { ...snap, engineerResult };
