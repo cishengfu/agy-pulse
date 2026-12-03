@@ -1148,6 +1148,36 @@ textarea {
   padding-top: 4px;
 }
 
+.sub-panel-card {
+  margin-top: 6px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--bd-1);
+  background: var(--bg-1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sub-panel-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-2);
+  margin-bottom: 2px;
+}
+
+.btn-toggle-on {
+  border-color: var(--ok);
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.btn-toggle-off {
+  border-color: var(--bd-1);
+  background: var(--bg-3);
+  color: var(--fg-2);
+}
+
     </style>
   </head>
   <body>
@@ -1597,36 +1627,40 @@ ${JSON.stringify(r)}`;try{await rr.sendMessage({role:"user",content:[{type:"text
           </label>
         </div>
         <p class="section-sub">\u4EC5\u8D70\u514D Cookie \u516C\u5F00\u53EA\u8BFB\u63A5\u53E3\uFF08\u652F\u6301\u516C\u5F00\u6536\u85CF\u5939\u94FE\u63A5 / <code>media_id</code> \u4E0E UP \u4E3B\u5408\u96C6\u94FE\u63A5\uFF09\uFF1B\u8FFD UP \u4E3B\u5168\u91CF\u6295\u7A3F\u8BF7\u7528\u4E0A\u65B9 RSS \u96F7\u8FBE\u3002</p>
-        <div class="form-row">
-          <div class="field" style="flex:2;">
-            <input class="input" id="bili-target-input" placeholder="\u516C\u5F00\u6536\u85CF\u5939\u94FE\u63A5\u3001media_id \u6216 UP \u4E3B\u5408\u96C6\u94FE\u63A5" value="${C(m.biliTargetInput)}" />
+        <div class="sub-panel-card">
+          <div class="sub-panel-title">\u2460 \u6DFB\u52A0\u65B0\u7684 B \u7AD9\u6536\u85CF\u5939 / \u5408\u96C6</div>
+          <div class="form-row">
+            <div class="field" style="flex:2;">
+              <input class="input" id="bili-target-input" placeholder="\u516C\u5F00\u6536\u85CF\u5939\u94FE\u63A5\u3001media_id \u6216 UP \u4E3B\u5408\u96C6\u94FE\u63A5" value="${C(m.biliTargetInput)}" />
+            </div>
+            <div class="field">
+              <input class="input" id="bili-title-input" placeholder="\u53EF\u9009\u522B\u540D" value="${C(m.biliTitleInput)}" />
+            </div>
           </div>
-          <div class="field">
-            <input class="input" id="bili-title-input" placeholder="\u53EF\u9009\u522B\u540D" value="${C(m.biliTitleInput)}" />
+          <div class="form-row">
+            <div class="field">
+              <input class="input" id="bili-note-input" placeholder="\u53EF\u9009\u5907\u6CE8\uFF08\u5982\uFF1AUnity / \u63D2\u4EF6\u7075\u611F\uFF09" value="${C(m.biliNoteInput)}" />
+            </div>
+            <div class="field" style="max-width:170px;">
+              <select class="select" id="bili-category-select" title="\u81EA\u52A8\u9001\u5B66\u65F6\u7684\u9884\u8BBE\u5206\u7C7B">
+                <option value="" ${m.biliCategoryInput===""?"selected":""}>\u9884\u8BBE\u5206\u7C7B\uFF1A\u81EA\u52A8/\u901A\u7528</option>
+                <option value="video-craft" ${m.biliCategoryInput==="video-craft"?"selected":""}>video-craft\uFF08\u89C6\u9891/\u914D\u97F3\uFF09</option>
+                <option value="web-ux" ${m.biliCategoryInput==="web-ux"?"selected":""}>web-ux\uFF08\u754C\u9762/\u524D\u7AEF\uFF09</option>
+                <option value="game-craft" ${m.biliCategoryInput==="game-craft"?"selected":""}>game-craft\uFF08\u6E38\u620F\u5DE5\u827A\uFF09</option>
+                <option value="music-craft" ${m.biliCategoryInput==="music-craft"?"selected":""}>music-craft\uFF08\u97F3\u4E50\u97F3\u6548\uFF09</option>
+                <option value="writing-craft" ${m.biliCategoryInput==="writing-craft"?"selected":""}>writing-craft\uFF08\u6587\u5B57\u521B\u4F5C\uFF09</option>
+                <option value="workflow" ${m.biliCategoryInput==="workflow"?"selected":""}>workflow\uFF08\u5DE5\u7A0B\u89C4\u8303\uFF09</option>
+                <option value="memory-architecture" ${m.biliCategoryInput==="memory-architecture"?"selected":""}>memory-architecture\uFF08\u8BB0\u5FC6\uFF09</option>
+              </select>
+            </div>
+            <button class="btn btn-primary" id="btn-bili-add">\u6DFB\u52A0 B \u7AD9\u6E90</button>
           </div>
+          <label class="checkbox-row" style="font-size:12px; margin-top:4px;">
+            <input type="checkbox" id="chk-bili-add-autolearn" ${m.biliAutoLearnInput?"checked":""} />
+            <span>\u6DFB\u52A0\u8FD9\u4E2A\u65B0\u6E90\u65F6\u9ED8\u8BA4\u5F00\u542F\u300C\u65B0\u89C6\u9891\u81EA\u52A8\u9001\u8FDB\u54C8\u57FA\u5DE5\u7A0B\u5E08\u5F85\u5B66\u961F\u5217\u300D\uFF08\u4EC5\u4F5C\u7528\u4E8E\u672C\u6B21\u65B0\u5EFA\uFF0C\u4E0D\u5F71\u54CD\u4E0B\u65B9\u5DF2\u6DFB\u52A0\u7684\u6E90\uFF1B\u9996\u6B21\u5EFA\u57FA\u7EBF\u4E0D\u704C\u5386\u53F2\u65E7\u89C6\u9891\uFF0C\u5355\u8F6E\u4E0A\u9650 10 \u6761\uFF09</span>
+          </label>
         </div>
-        <div class="form-row">
-          <div class="field">
-            <input class="input" id="bili-note-input" placeholder="\u53EF\u9009\u5907\u6CE8\uFF08\u5982\uFF1AUnity / \u63D2\u4EF6\u7075\u611F\uFF09" value="${C(m.biliNoteInput)}" />
-          </div>
-          <div class="field" style="max-width:170px;">
-            <select class="select" id="bili-category-select" title="\u81EA\u52A8\u9001\u5B66\u65F6\u7684\u9884\u8BBE\u5206\u7C7B">
-              <option value="" ${m.biliCategoryInput===""?"selected":""}>\u9884\u8BBE\u5206\u7C7B\uFF1A\u81EA\u52A8/\u901A\u7528</option>
-              <option value="video-craft" ${m.biliCategoryInput==="video-craft"?"selected":""}>video-craft\uFF08\u89C6\u9891/\u914D\u97F3\uFF09</option>
-              <option value="web-ux" ${m.biliCategoryInput==="web-ux"?"selected":""}>web-ux\uFF08\u754C\u9762/\u524D\u7AEF\uFF09</option>
-              <option value="game-craft" ${m.biliCategoryInput==="game-craft"?"selected":""}>game-craft\uFF08\u6E38\u620F\u5DE5\u827A\uFF09</option>
-              <option value="music-craft" ${m.biliCategoryInput==="music-craft"?"selected":""}>music-craft\uFF08\u97F3\u4E50\u97F3\u6548\uFF09</option>
-              <option value="writing-craft" ${m.biliCategoryInput==="writing-craft"?"selected":""}>writing-craft\uFF08\u6587\u5B57\u521B\u4F5C\uFF09</option>
-              <option value="workflow" ${m.biliCategoryInput==="workflow"?"selected":""}>workflow\uFF08\u5DE5\u7A0B\u89C4\u8303\uFF09</option>
-              <option value="memory-architecture" ${m.biliCategoryInput==="memory-architecture"?"selected":""}>memory-architecture\uFF08\u8BB0\u5FC6\uFF09</option>
-            </select>
-          </div>
-          <button class="btn btn-primary" id="btn-bili-add">\u6DFB\u52A0 B \u7AD9\u6E90</button>
-        </div>
-        <label class="checkbox-row" style="font-size:12px; margin-bottom:8px;">
-          <input type="checkbox" id="chk-bili-add-autolearn" ${m.biliAutoLearnInput?"checked":""} />
-          <span>\u65B0\u589E\u5185\u5BB9\u81EA\u52A8\u76F4\u901A\u54C8\u57FA\u5DE5\u7A0B\u5E08\u5F85\u5B66\u961F\u5217\uFF08\u9996\u6B21\u521D\u59CB\u5316\u4E0D\u704C\u5386\u53F2\u65E7\u89C6\u9891\uFF0C\u5355\u8F6E\u4E0A\u9650 10 \u6761\uFF09</span>
-        </label>
+        <div class="sub-panel-title" style="margin-top:10px;">\u2461 \u5DF2\u6DFB\u52A0\u7684 B \u7AD9\u6E90\uFF08\u6BCF\u6761\u72EC\u7ACB\u63A7\u5236\u662F\u5426\u76F4\u901A\u5DE5\u7A0B\u5E08\uFF09</div>
         <div class="watch-list">
           ${(a.sources||[]).length===0?'<div class="section-sub">\u6682\u65E0 B \u7AD9\u516C\u5F00\u8FFD\u8E2A\u6E90\u3002</div>':a.sources.map(c=>`
                       <div class="watch-item">
@@ -1635,7 +1669,7 @@ ${JSON.stringify(r)}`;try{await rr.sendMessage({role:"user",content:[{type:"text
                           <div class="watch-note">${C(c.canonicalUrl||c.targetId)}${c.note?` \xB7 ${C(c.note)}`:""}</div>
                         </div>
                         <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
-                          <button class="btn btn-sm" data-bili-toggle-autolearn="${C(c.id)}" data-autolearn-next="${c.autoLearn?"0":"1"}">${c.autoLearn?"\u5173\u95ED\u76F4\u901A":"\u5F00\u542F\u76F4\u901A"}</button>
+                          <button class="btn btn-sm ${c.autoLearn?"btn-toggle-on":"btn-toggle-off"}" aria-pressed="${c.autoLearn?"true":"false"}" title="\u4EC5\u63A7\u5236\u5F53\u524D\u8FD9\u6761\u5DF2\u6DFB\u52A0\u7684 B \u7AD9\u6E90\u662F\u5426\u81EA\u52A8\u76F4\u901A\u54C8\u57FA\u5DE5\u7A0B\u5E08\uFF0C\u70B9\u51FB\u5207\u6362" data-bili-toggle-autolearn="${C(c.id)}" data-autolearn-next="${c.autoLearn?"0":"1"}">${c.autoLearn?"\u672C\u6E90\u76F4\u901A\uFF1A\u5DF2\u5F00":"\u672C\u6E90\u76F4\u901A\uFF1A\u5DF2\u5173"}</button>
                           <button class="btn btn-sm btn-danger" data-bili-remove="${C(c.id)}">\u79FB\u9664</button>
                         </div>
                       </div>

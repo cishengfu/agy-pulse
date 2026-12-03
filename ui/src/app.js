@@ -1235,36 +1235,40 @@ function renderWatchlistView() {
           </label>
         </div>
         <p class="section-sub">仅走免 Cookie 公开只读接口（支持公开收藏夹链接 / <code>media_id</code> 与 UP 主合集链接）；追 UP 主全量投稿请用上方 RSS 雷达。</p>
-        <div class="form-row">
-          <div class="field" style="flex:2;">
-            <input class="input" id="bili-target-input" placeholder="公开收藏夹链接、media_id 或 UP 主合集链接" value="${escapeHtml(state.biliTargetInput)}" />
+        <div class="sub-panel-card">
+          <div class="sub-panel-title">① 添加新的 B 站收藏夹 / 合集</div>
+          <div class="form-row">
+            <div class="field" style="flex:2;">
+              <input class="input" id="bili-target-input" placeholder="公开收藏夹链接、media_id 或 UP 主合集链接" value="${escapeHtml(state.biliTargetInput)}" />
+            </div>
+            <div class="field">
+              <input class="input" id="bili-title-input" placeholder="可选别名" value="${escapeHtml(state.biliTitleInput)}" />
+            </div>
           </div>
-          <div class="field">
-            <input class="input" id="bili-title-input" placeholder="可选别名" value="${escapeHtml(state.biliTitleInput)}" />
+          <div class="form-row">
+            <div class="field">
+              <input class="input" id="bili-note-input" placeholder="可选备注（如：Unity / 插件灵感）" value="${escapeHtml(state.biliNoteInput)}" />
+            </div>
+            <div class="field" style="max-width:170px;">
+              <select class="select" id="bili-category-select" title="自动送学时的预设分类">
+                <option value="" ${state.biliCategoryInput === '' ? 'selected' : ''}>预设分类：自动/通用</option>
+                <option value="video-craft" ${state.biliCategoryInput === 'video-craft' ? 'selected' : ''}>video-craft（视频/配音）</option>
+                <option value="web-ux" ${state.biliCategoryInput === 'web-ux' ? 'selected' : ''}>web-ux（界面/前端）</option>
+                <option value="game-craft" ${state.biliCategoryInput === 'game-craft' ? 'selected' : ''}>game-craft（游戏工艺）</option>
+                <option value="music-craft" ${state.biliCategoryInput === 'music-craft' ? 'selected' : ''}>music-craft（音乐音效）</option>
+                <option value="writing-craft" ${state.biliCategoryInput === 'writing-craft' ? 'selected' : ''}>writing-craft（文字创作）</option>
+                <option value="workflow" ${state.biliCategoryInput === 'workflow' ? 'selected' : ''}>workflow（工程规范）</option>
+                <option value="memory-architecture" ${state.biliCategoryInput === 'memory-architecture' ? 'selected' : ''}>memory-architecture（记忆）</option>
+              </select>
+            </div>
+            <button class="btn btn-primary" id="btn-bili-add">添加 B 站源</button>
           </div>
+          <label class="checkbox-row" style="font-size:12px; margin-top:4px;">
+            <input type="checkbox" id="chk-bili-add-autolearn" ${state.biliAutoLearnInput ? 'checked' : ''} />
+            <span>添加这个新源时默认开启「新视频自动送进哈基工程师待学队列」（仅作用于本次新建，不影响下方已添加的源；首次建基线不灌历史旧视频，单轮上限 10 条）</span>
+          </label>
         </div>
-        <div class="form-row">
-          <div class="field">
-            <input class="input" id="bili-note-input" placeholder="可选备注（如：Unity / 插件灵感）" value="${escapeHtml(state.biliNoteInput)}" />
-          </div>
-          <div class="field" style="max-width:170px;">
-            <select class="select" id="bili-category-select" title="自动送学时的预设分类">
-              <option value="" ${state.biliCategoryInput === '' ? 'selected' : ''}>预设分类：自动/通用</option>
-              <option value="video-craft" ${state.biliCategoryInput === 'video-craft' ? 'selected' : ''}>video-craft（视频/配音）</option>
-              <option value="web-ux" ${state.biliCategoryInput === 'web-ux' ? 'selected' : ''}>web-ux（界面/前端）</option>
-              <option value="game-craft" ${state.biliCategoryInput === 'game-craft' ? 'selected' : ''}>game-craft（游戏工艺）</option>
-              <option value="music-craft" ${state.biliCategoryInput === 'music-craft' ? 'selected' : ''}>music-craft（音乐音效）</option>
-              <option value="writing-craft" ${state.biliCategoryInput === 'writing-craft' ? 'selected' : ''}>writing-craft（文字创作）</option>
-              <option value="workflow" ${state.biliCategoryInput === 'workflow' ? 'selected' : ''}>workflow（工程规范）</option>
-              <option value="memory-architecture" ${state.biliCategoryInput === 'memory-architecture' ? 'selected' : ''}>memory-architecture（记忆）</option>
-            </select>
-          </div>
-          <button class="btn btn-primary" id="btn-bili-add">添加 B 站源</button>
-        </div>
-        <label class="checkbox-row" style="font-size:12px; margin-bottom:8px;">
-          <input type="checkbox" id="chk-bili-add-autolearn" ${state.biliAutoLearnInput ? 'checked' : ''} />
-          <span>新增内容自动直通哈基工程师待学队列（首次初始化不灌历史旧视频，单轮上限 10 条）</span>
-        </label>
+        <div class="sub-panel-title" style="margin-top:10px;">② 已添加的 B 站源（每条独立控制是否直通工程师）</div>
         <div class="watch-list">
           ${
             (bili.sources || []).length === 0
@@ -1278,7 +1282,7 @@ function renderWatchlistView() {
                           <div class="watch-note">${escapeHtml(s.canonicalUrl || s.targetId)}${s.note ? ` · ${escapeHtml(s.note)}` : ''}</div>
                         </div>
                         <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
-                          <button class="btn btn-sm" data-bili-toggle-autolearn="${escapeHtml(s.id)}" data-autolearn-next="${s.autoLearn ? '0' : '1'}">${s.autoLearn ? '关闭直通' : '开启直通'}</button>
+                          <button class="btn btn-sm ${s.autoLearn ? 'btn-toggle-on' : 'btn-toggle-off'}" aria-pressed="${s.autoLearn ? 'true' : 'false'}" title="仅控制当前这条已添加的 B 站源是否自动直通哈基工程师，点击切换" data-bili-toggle-autolearn="${escapeHtml(s.id)}" data-autolearn-next="${s.autoLearn ? '0' : '1'}">${s.autoLearn ? '本源直通：已开' : '本源直通：已关'}</button>
                           <button class="btn btn-sm btn-danger" data-bili-remove="${escapeHtml(s.id)}">移除</button>
                         </div>
                       </div>
