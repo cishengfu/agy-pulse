@@ -40,6 +40,7 @@ import {
   removeWatchItem,
   saveConfig,
   saveSecrets,
+  updateBilibiliSource,
   updateMessage,
   withStoreLock,
 } from '../lib/store.mjs';
@@ -174,17 +175,20 @@ const TOOLS = [
             'add_reminder',
             'remove_reminder',
             'add_bilibili',
+            'update_bilibili',
             'remove_bilibili',
             'toggle',
           ],
           description: '操作类型，默认 list。',
         },
         url: { type: 'string', description: 'RSS/Atom 订阅地址（add_rss / remove_rss）。' },
-        id: { type: 'string', description: '条目 ID（remove_rss / remove_reminder / remove_bilibili）。' },
-        target: { type: 'string', description: 'B 站公开收藏夹链接/media_id 或合集链接（add_bilibili / remove_bilibili）。' },
+        id: { type: 'string', description: '条目 ID（remove_rss / remove_reminder / update_bilibili / remove_bilibili）。' },
+        target: { type: 'string', description: 'B 站公开收藏夹链接/media_id 或合集链接（add_bilibili / update_bilibili / remove_bilibili）。' },
         kind: { type: 'string', enum: ['auto', 'fav', 'season'], description: 'B 站公开源类型（auto / fav / season）。' },
         title: { type: 'string', description: '订阅标题或复查提醒标题。' },
         note: { type: 'string', description: '可选备注。' },
+        autoLearn: { type: 'boolean', description: 'B 站源新增内容是否自动直通哈基工程师待学队列（add_bilibili / update_bilibili）。' },
+        defaultCategory: { type: 'string', description: 'B 站源自动送学的预设分类（如 video-craft / web-ux / game-craft / music-craft / writing-craft / workflow / memory-architecture）。' },
         keywords: {
           type: 'array',
           items: { type: 'string' },
@@ -343,6 +347,7 @@ const TOOLS = [
             'add_reminder',
             'remove_reminder',
             'add_bilibili',
+            'update_bilibili',
             'remove_bilibili',
             'toggle',
           ],
@@ -353,6 +358,8 @@ const TOOLS = [
         kind: { type: 'string', enum: ['auto', 'fav', 'season'] },
         title: { type: 'string' },
         note: { type: 'string' },
+        autoLearn: { type: 'boolean' },
+        defaultCategory: { type: 'string' },
         keywords: { type: 'array', items: { type: 'string' } },
         path: { type: 'string' },
         name: { type: 'string' },
@@ -869,6 +876,16 @@ async function handleToolCall(name, args = {}) {
         kind: args.kind || 'auto',
         title: args.title,
         note: args.note,
+        ...(typeof args.autoLearn === 'boolean' ? { autoLearn: args.autoLearn } : {}),
+        ...(typeof args.defaultCategory === 'string' ? { defaultCategory: args.defaultCategory } : {}),
+      });
+    } else if (action === 'update_bilibili') {
+      actionInfo = updateBilibiliSource(dataDir, args.id || args.target || '', {
+        ...(typeof args.autoLearn === 'boolean' ? { autoLearn: args.autoLearn } : {}),
+        ...(typeof args.defaultCategory === 'string' ? { defaultCategory: args.defaultCategory } : {}),
+        ...(typeof args.title === 'string' ? { title: args.title } : {}),
+        ...(typeof args.note === 'string' ? { note: args.note } : {}),
+        ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
       });
     } else if (action === 'remove_bilibili') {
       actionInfo = removeBilibiliSource(dataDir, args.id || args.target || '');
@@ -904,7 +921,10 @@ async function handleToolCall(name, args = {}) {
         ...local.repos.map((r) => `  • 仓库 ${r.name}：\`${r.path}\`（脏目录阈值 ${r.dirtyAfterHours}h）`),
         ...local.reminders.map((r) => `  • 复查 [${r.id}] ${r.dueDate} — ${r.title}${r.workspace ? ` (${r.workspace})` : ''}`),
         `- B 站公开雷达（零 Cookie）：${bili.enabled ? '开启' : '关闭'}（${bili.sources.length} 个公开源）`,
-        ...bili.sources.map((s) => `  • [${s.id}] (${s.kind === 'season' ? '合集' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}`),
+        ...bili.sources.map(
+          (s) =>
+            `  • [${s.id}] (${s.kind === 'season' ? '合集' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}${s.autoLearn ? `｜自动送学:开启${s.defaultCategory ? `(${s.defaultCategory})` : ''}` : ''}`
+        ),
         `- Gmail 受控入箱：${cfg.collectors.gmail.enabled !== false ? '开启' : '关闭'}（通过 pulse_ingest 接收官方 gmail 插件投递）`,
       ];
       return textResult(lines.join('\n'));

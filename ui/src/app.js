@@ -50,6 +50,8 @@ const state = {
   biliTargetInput: '',
   biliTitleInput: '',
   biliNoteInput: '',
+  biliAutoLearnInput: false,
+  biliCategoryInput: '',
   sendingEngineerId: '',
   settingsForm: null,
   testResultMsg: '',
@@ -1245,8 +1247,24 @@ function renderWatchlistView() {
           <div class="field">
             <input class="input" id="bili-note-input" placeholder="可选备注（如：Unity / 插件灵感）" value="${escapeHtml(state.biliNoteInput)}" />
           </div>
+          <div class="field" style="max-width:170px;">
+            <select class="select" id="bili-category-select" title="自动送学时的预设分类">
+              <option value="" ${state.biliCategoryInput === '' ? 'selected' : ''}>预设分类：自动/通用</option>
+              <option value="video-craft" ${state.biliCategoryInput === 'video-craft' ? 'selected' : ''}>video-craft（视频/配音）</option>
+              <option value="web-ux" ${state.biliCategoryInput === 'web-ux' ? 'selected' : ''}>web-ux（界面/前端）</option>
+              <option value="game-craft" ${state.biliCategoryInput === 'game-craft' ? 'selected' : ''}>game-craft（游戏工艺）</option>
+              <option value="music-craft" ${state.biliCategoryInput === 'music-craft' ? 'selected' : ''}>music-craft（音乐音效）</option>
+              <option value="writing-craft" ${state.biliCategoryInput === 'writing-craft' ? 'selected' : ''}>writing-craft（文字创作）</option>
+              <option value="workflow" ${state.biliCategoryInput === 'workflow' ? 'selected' : ''}>workflow（工程规范）</option>
+              <option value="memory-architecture" ${state.biliCategoryInput === 'memory-architecture' ? 'selected' : ''}>memory-architecture（记忆）</option>
+            </select>
+          </div>
           <button class="btn btn-primary" id="btn-bili-add">添加 B 站源</button>
         </div>
+        <label class="checkbox-row" style="font-size:12px; margin-bottom:8px;">
+          <input type="checkbox" id="chk-bili-add-autolearn" ${state.biliAutoLearnInput ? 'checked' : ''} />
+          <span>新增内容自动直通哈基工程师待学队列（首次初始化不灌历史旧视频，单轮上限 10 条）</span>
+        </label>
         <div class="watch-list">
           ${
             (bili.sources || []).length === 0
@@ -1256,10 +1274,13 @@ function renderWatchlistView() {
                     (s) => `
                       <div class="watch-item">
                         <div>
-                          <div class="watch-repo">${escapeHtml(s.title || s.targetId)} <span class="badge badge-neutral">${s.kind === 'season' ? '合集' : '收藏夹'}</span></div>
+                          <div class="watch-repo">${escapeHtml(s.title || s.targetId)} <span class="badge badge-neutral">${s.kind === 'season' ? '合集' : '收藏夹'}</span>${s.autoLearn ? ` <span class="badge badge-ok">自动直通学习${s.defaultCategory ? ` · ${escapeHtml(s.defaultCategory)}` : ''}</span>` : ''}</div>
                           <div class="watch-note">${escapeHtml(s.canonicalUrl || s.targetId)}${s.note ? ` · ${escapeHtml(s.note)}` : ''}</div>
                         </div>
-                        <button class="btn btn-sm btn-danger" data-bili-remove="${escapeHtml(s.id)}">移除</button>
+                        <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
+                          <button class="btn btn-sm" data-bili-toggle-autolearn="${escapeHtml(s.id)}" data-autolearn-next="${s.autoLearn ? '0' : '1'}">${s.autoLearn ? '关闭直通' : '开启直通'}</button>
+                          <button class="btn btn-sm btn-danger" data-bili-remove="${escapeHtml(s.id)}">移除</button>
+                        </div>
                       </div>
                     `
                   )
@@ -1887,6 +1908,8 @@ function bindEvents() {
   document.getElementById('bili-target-input')?.addEventListener('input', (e) => { state.biliTargetInput = e.target.value; });
   document.getElementById('bili-title-input')?.addEventListener('input', (e) => { state.biliTitleInput = e.target.value; });
   document.getElementById('bili-note-input')?.addEventListener('input', (e) => { state.biliNoteInput = e.target.value; });
+  document.getElementById('bili-category-select')?.addEventListener('change', (e) => { state.biliCategoryInput = e.target.value; });
+  document.getElementById('chk-bili-add-autolearn')?.addEventListener('change', (e) => { state.biliAutoLearnInput = Boolean(e.target.checked); });
 
   const toggleSource = async (collector, enabled, label) => {
     try {
@@ -1916,15 +1939,38 @@ function bindEvents() {
         target,
         title: state.biliTitleInput.trim(),
         note: state.biliNoteInput.trim(),
+        autoLearn: Boolean(state.biliAutoLearnInput),
+        defaultCategory: state.biliCategoryInput.trim(),
       });
       state.biliTargetInput = '';
       state.biliTitleInput = '';
       state.biliNoteInput = '';
+      state.biliAutoLearnInput = false;
+      state.biliCategoryInput = '';
       applySnapshot(payload);
       showToast('已添加 B 站公开源并开启巡检');
     } catch (err) {
       showToast(err?.message || '添加 B 站源失败');
     }
+  });
+
+  document.querySelectorAll('[data-bili-toggle-autolearn]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        invalidateSnapshot();
+        const id = btn.getAttribute('data-bili-toggle-autolearn');
+        const nextAuto = btn.getAttribute('data-autolearn-next') === '1';
+        const { payload } = await callAppTool('pulse_ui_sources', {
+          action: 'update_bilibili',
+          id,
+          autoLearn: nextAuto,
+        });
+        applySnapshot(payload);
+        showToast(nextAuto ? '已开启新增自动直通待学队列' : '已关闭自动直通');
+      } catch (err) {
+        showToast(err?.message || '更新失败');
+      }
+    });
   });
 
   document.querySelectorAll('[data-bili-remove]').forEach((btn) => {
