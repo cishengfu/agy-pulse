@@ -3,7 +3,7 @@
   <h1>哈基信使 · AGY Pulse</h1>
   <p>Antigravity 六号位家族插件：零 Token 主动情报巡检、永久侧边栏消息流与双模对话</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.3.1-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.4.0-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/collector-zero%20token-purple?style=flat-square" alt="zero-token" />
