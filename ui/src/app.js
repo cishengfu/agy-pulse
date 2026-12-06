@@ -914,6 +914,7 @@ function renderFeedView() {
                       ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
                       <span class="source-chip ${badge.cls}">${escapeHtml(badge.shortLabel)}</span>
                       ${subTag && !subTagInBrief ? `<span class="badge badge-neutral">${escapeHtml(subTag)}</span>` : ''}
+                      ${m.meta?.autoLearnBlocked ? '<span class="badge badge-warn">非主线已分流（未直塞）</span>' : m.meta?.inferredCategory === 'non-plugin' ? '<span class="badge badge-warn">非插件主线</span>' : ''}
                       ${m.pinned ? '<span class="badge badge-neutral">置顶</span>' : ''}
                     </div>
                     <span class="card-time">${escapeHtml(formatShortTime(m.ts))}</span>
@@ -940,6 +941,7 @@ function renderFeedView() {
                     ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
                     <span class="source-chip ${badge.cls}">${escapeHtml(badge.label)}</span>
                     ${detailTag ? `<span class="badge badge-neutral">${escapeHtml(detailTag)}</span>` : ''}
+                    ${m.meta?.autoLearnBlocked ? '<span class="badge badge-warn">非主线已分流（未直塞）</span>' : m.meta?.inferredCategory === 'non-plugin' ? '<span class="badge badge-warn">非插件主线</span>' : ''}
                     ${m.pinned ? '<span class="badge badge-neutral">置顶</span>' : ''}
                   </div>
                   <div class="card-tags">
@@ -1281,7 +1283,16 @@ function renderWatchlistView() {
                           <div class="watch-repo">${escapeHtml(s.title || s.targetId)} <span class="badge badge-neutral">${s.kind === 'season' ? '合集' : '收藏夹'}</span>${s.autoLearn ? ` <span class="badge badge-ok">自动直通学习${s.defaultCategory ? ` · ${escapeHtml(s.defaultCategory)}` : ''}</span>` : ''}</div>
                           <div class="watch-note">${escapeHtml(s.canonicalUrl || s.targetId)}${s.note ? ` · ${escapeHtml(s.note)}` : ''}</div>
                         </div>
-                        <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
+                        <div style="display:flex; gap:6px; align-items:center; flex-shrink:0; flex-wrap:wrap;">
+                          ${
+                            s.autoLearn
+                              ? `<select class="select" style="width:auto; padding:2px 6px; font-size:11.5px;" data-bili-policy="${escapeHtml(s.id)}" title="非插件主线内容自动直通分流策略">
+                                  <option value="skip_auto" ${(s.nonPluginPolicy || 'skip_auto') === 'skip_auto' ? 'selected' : ''}>非主线拦截</option>
+                                  <option value="tag_only" ${s.nonPluginPolicy === 'tag_only' ? 'selected' : ''}>仅打标</option>
+                                  <option value="allow" ${s.nonPluginPolicy === 'allow' ? 'selected' : ''}>全直通</option>
+                                </select>`
+                              : ''
+                          }
                           <button class="btn btn-sm ${s.autoLearn ? 'btn-toggle-on' : 'btn-toggle-off'}" aria-pressed="${s.autoLearn ? 'true' : 'false'}" title="仅控制当前这条已添加的 B 站源是否自动直通哈基工程师，点击切换" data-bili-toggle-autolearn="${escapeHtml(s.id)}" data-autolearn-next="${s.autoLearn ? '0' : '1'}">${s.autoLearn ? '本源直通：已开' : '本源直通：已关'}</button>
                           <button class="btn btn-sm btn-danger" data-bili-remove="${escapeHtml(s.id)}">移除</button>
                         </div>
@@ -1700,7 +1711,9 @@ function bindEvents() {
         applySnapshot(payload);
         const res = payload?.engineerResult;
         if (res?.duplicate) {
-          showToast(`已在工程师待学队列（${res.id}）`);
+          showToast(`已在工程师待学队列（${res.duplicateStatus || '已存在'} · ${res.id}）`);
+        } else if (res?.isNonPlugin || res?.targetCategory === 'non-plugin') {
+          showToast(`已送入待学队列（非插件主线 · ${res?.id || '成功'}）`);
         } else {
           showToast(`已送入哈基工程师待学队列（${res?.id || '成功'}）`);
         }
@@ -1971,6 +1984,26 @@ function bindEvents() {
         });
         applySnapshot(payload);
         showToast(nextAuto ? '已开启新增自动直通待学队列' : '已关闭自动直通');
+      } catch (err) {
+        showToast(err?.message || '更新失败');
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-bili-policy]').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      try {
+        invalidateSnapshot();
+        const id = sel.getAttribute('data-bili-policy');
+        const nonPluginPolicy = sel.value;
+        const { payload } = await callAppTool('pulse_ui_sources', {
+          action: 'update_bilibili',
+          id,
+          nonPluginPolicy,
+        });
+        applySnapshot(payload);
+        const policyLabels = { skip_auto: '非主线拦截', tag_only: '仅打标', allow: '全直通' };
+        showToast(`已切换非主线策略：${policyLabels[nonPluginPolicy] || nonPluginPolicy}`);
       } catch (err) {
         showToast(err?.message || '更新失败');
       }

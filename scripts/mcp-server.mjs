@@ -189,6 +189,11 @@ const TOOLS = [
         note: { type: 'string', description: '可选备注。' },
         autoLearn: { type: 'boolean', description: 'B 站源新增内容是否自动直通哈基工程师待学队列（add_bilibili / update_bilibili）。' },
         defaultCategory: { type: 'string', description: 'B 站源自动送学的预设分类（如 video-craft / web-ux / game-craft / music-craft / writing-craft / workflow / memory-architecture）。' },
+        nonPluginPolicy: {
+          type: 'string',
+          enum: ['skip_auto', 'tag_only', 'allow'],
+          description: 'B 站源非插件主线分流策略：skip_auto（默认不直塞）/ tag_only（入队打标）/ allow（放行）。',
+        },
         keywords: {
           type: 'array',
           items: { type: 'string' },
@@ -360,6 +365,7 @@ const TOOLS = [
         note: { type: 'string' },
         autoLearn: { type: 'boolean' },
         defaultCategory: { type: 'string' },
+        nonPluginPolicy: { type: 'string', enum: ['skip_auto', 'tag_only', 'allow'] },
         keywords: { type: 'array', items: { type: 'string' } },
         path: { type: 'string' },
         name: { type: 'string' },
@@ -493,6 +499,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         messageId: { type: 'string' },
+        force: { type: 'boolean' },
         filter: { type: 'string' },
         query: { type: 'string' },
       },
@@ -666,7 +673,7 @@ function buildUiSnapshot(dataDir, opts = {}) {
   const lastPollError = rawState.lastPollError ?
     (categories.find((msg) => rawState.lastPollError.endsWith(msg)) || '上次巡检有异常，可重新巡检查看。') : '';
   const summaryRe =
-    /^巡检 (?:\d+ 个数据源|(?:\d+ 个仓库、\d+ 条 Issue|\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源)(?:、(?:\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源))*?)，(?:新增 \d+ 条动态|暂无新动态)。$/u;
+    /^巡检 (?:\d+ 个数据源|(?:\d+ 个仓库、\d+ 条 Issue|\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源)(?:、(?:\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源))*?)，(?:新增 \d+ 条动态(?:，自动送入工程师待学队列 \d+ 条)?(?:，分流非主线 \d+ 条)?|暂无新动态)。$/u;
   const lastPollSummary = summaryRe.test(rawState.lastPollSummary)
     ? rawState.lastPollSummary : lastPollError;
   return {
@@ -878,11 +885,13 @@ async function handleToolCall(name, args = {}) {
         note: args.note,
         ...(typeof args.autoLearn === 'boolean' ? { autoLearn: args.autoLearn } : {}),
         ...(typeof args.defaultCategory === 'string' ? { defaultCategory: args.defaultCategory } : {}),
+        ...(typeof args.nonPluginPolicy === 'string' ? { nonPluginPolicy: args.nonPluginPolicy } : {}),
       });
     } else if (action === 'update_bilibili') {
       actionInfo = updateBilibiliSource(dataDir, args.id || args.target || '', {
         ...(typeof args.autoLearn === 'boolean' ? { autoLearn: args.autoLearn } : {}),
         ...(typeof args.defaultCategory === 'string' ? { defaultCategory: args.defaultCategory } : {}),
+        ...(typeof args.nonPluginPolicy === 'string' ? { nonPluginPolicy: args.nonPluginPolicy } : {}),
         ...(typeof args.title === 'string' ? { title: args.title } : {}),
         ...(typeof args.note === 'string' ? { note: args.note } : {}),
         ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
@@ -923,7 +932,7 @@ async function handleToolCall(name, args = {}) {
         `- B 站公开雷达（零 Cookie）：${bili.enabled ? '开启' : '关闭'}（${bili.sources.length} 个公开源）`,
         ...bili.sources.map(
           (s) =>
-            `  • [${s.id}] (${s.kind === 'season' ? '合集' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}${s.autoLearn ? `｜自动送学:开启${s.defaultCategory ? `(${s.defaultCategory})` : ''}` : ''}`
+            `  • [${s.id}] (${s.kind === 'season' ? '合集' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}${s.autoLearn ? `｜自动送学:开启${s.defaultCategory ? `(${s.defaultCategory})` : ''}｜非主线:${s.nonPluginPolicy || 'skip_auto'}` : ''}`
         ),
         `- Gmail 受控入箱：${cfg.collectors.gmail.enabled !== false ? '开启' : '关闭'}（通过 pulse_ingest 接收官方 gmail 插件投递）`,
       ];
@@ -1146,7 +1155,9 @@ async function handleToolCall(name, args = {}) {
     const rawMsgId = typeof args.messageId === 'string' ? args.messageId.trim() : '';
     if (!rawMsgId) throw new PublicError('缺少要投递的消息 ID。');
     const resolvedId = resolvePresentedIds(dataDir, [rawMsgId])[0];
-    const engineerResult = sendMessageToEngineer(dataDir, resolvedId);
+    const engineerResult = sendMessageToEngineer(dataDir, resolvedId, {
+      ...(args.force === true ? { force: true } : {}),
+    });
     const snap = buildUiSnapshot(dataDir, { filter: args.filter || 'all', query: args.query || '' });
     const payload = { ...snap, engineerResult };
     return appResult(JSON.stringify(payload), payload);

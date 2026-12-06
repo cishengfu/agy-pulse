@@ -248,6 +248,11 @@ textarea {
   color: var(--fg-2);
 }
 
+.badge-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
 .tabs {
   display: flex;
   align-items: center;
