@@ -7,6 +7,7 @@ import { sendPulseChat, testChatConnection } from '../lib/chat.mjs';
 import { ingestGmailSignals } from '../lib/collectors/gmail.mjs';
 import { runPulsePoll } from '../lib/collectors/index.mjs';
 import { validateChatSettings } from '../lib/chat-settings.mjs';
+import { redactHighConfidenceCredentials } from '../lib/credential-text.mjs';
 import { isMessageRef, messageRef, PublicError, redactPulseData, redactSecrets } from '../lib/redact.mjs';
 import {
   buildTransferDraft,
@@ -586,10 +587,15 @@ function publicToolResult(result, ...keys) {
     const data = redactPulseData(result.structuredContent, ...keys);
     // The UI also consumes the JSON copy in content[0].text.
     const body = result.content[0].text;
-    return appResult(body.startsWith('{') ? JSON.stringify(data) : redactSecrets(body, ...keys),
-      data, result.isError);
+    return appResult(
+      body.startsWith('{')
+        ? JSON.stringify(data)
+        : redactHighConfidenceCredentials(redactSecrets(body, ...keys)),
+      data,
+      result.isError
+    );
   }
-  return textResult(redactSecrets(result.content[0].text, ...keys), result.isError);
+  return textResult(redactHighConfidenceCredentials(redactSecrets(result.content[0].text, ...keys)), result.isError);
 }
 
 // Resolve only reserved, stable references. A key rotation cannot redirect an old reference.
@@ -1113,7 +1119,11 @@ async function handleToolCall(name, args = {}) {
         };
 
     const safeSourceIds = prepared.draft.sourceMessageIds.map((id) =>
-      (secretKey && redactSecrets(id, secretKey) !== id) || isMessageRef(id) ? messageRef(id) : id
+      (secretKey && redactSecrets(id, secretKey) !== id) ||
+      redactHighConfidenceCredentials(id) !== id ||
+      isMessageRef(id)
+        ? messageRef(id)
+        : id
     );
     const payload = {
       draft: {
