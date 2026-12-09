@@ -526,7 +526,8 @@ test('9. installPlugin 安装脚本：文件完整性与 mcp_config/hooks 生成
 
     const mcpCfg = JSON.parse(fs.readFileSync(path.join(res.targetDir, 'mcp_config.json'), 'utf8'));
     assert.equal(mcpCfg.mcpServers['agy-pulse'].env.AGY_PULSE_HOME, dataDir);
-    assert.equal(mcpCfg.mcpServers['agy-pulse'].tools.pulse_open.eager, true);
+    assert.equal(mcpCfg.mcpServers['agy-pulse'].tools.pulse_inbox.eager, true);
+    assert.equal(mcpCfg.mcpServers['agy-pulse'].tools.pulse_open.eager, false);
 
     const hooksCfg = JSON.parse(fs.readFileSync(path.join(res.targetDir, 'hooks.json'), 'utf8'));
     assert.equal(hooksCfg['agy-pulse'].SessionStart.length, 1);

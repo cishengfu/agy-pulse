@@ -157,7 +157,8 @@ test('安装更新保留其他 MCP/Hook 配置，配置损坏时先拒绝写入'
   const updated = JSON.parse(fs.readFileSync(mcp, 'utf8'));
   assert.deepEqual(updated.mcpServers.other, other);
   assert.equal(updated.mcpServers['agy-pulse'].env.LOCAL_SETTING, 'preserve');
-  assert.deepEqual(updated.mcpServers['agy-pulse'].tools.pulse_poll, { custom: true, eager: true });
+  assert.deepEqual(updated.mcpServers['agy-pulse'].tools.pulse_poll, { custom: true, eager: false });
+  assert.deepEqual(updated.mcpServers['agy-pulse'].tools.pulse_inbox, { eager: true });
   assert.equal(updated.marker, 1);
   const hooksDoc = JSON.parse(fs.readFileSync(hooks, 'utf8'));
   assert.deepEqual(hooksDoc.other, other);

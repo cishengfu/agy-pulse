@@ -7,16 +7,16 @@
       ],
       "tools": {
         "pulse_open": {
-          "eager": true
+          "eager": false
         },
         "pulse_inbox": {
           "eager": true
         },
         "pulse_poll": {
-          "eager": true
+          "eager": false
         },
         "pulse_watchlist": {
-          "eager": true
+          "eager": false
         }
       }
     }

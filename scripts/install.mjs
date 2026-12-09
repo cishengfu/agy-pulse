@@ -213,8 +213,13 @@ export function installPlugin(opts = {}) {
   const previousServers = section(previous.mcpServers);
   const ownServer = section(previousServers['agy-pulse']);
   const ownTools = { ...section(ownServer.tools) };
-  for (const name of ['pulse_open', 'pulse_inbox', 'pulse_poll', 'pulse_watchlist']) {
-    ownTools[name] = { ...section(ownTools[name]), eager: true };
+  for (const [name, eager] of [
+    ['pulse_open', false],
+    ['pulse_inbox', true],
+    ['pulse_poll', false],
+    ['pulse_watchlist', false],
+  ]) {
+    ownTools[name] = { ...section(ownTools[name]), eager };
   }
   const nextEnv = {
     ...section(ownServer.env),
