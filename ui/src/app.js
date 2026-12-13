@@ -83,7 +83,7 @@ function invalidateSnapshot() {
   state.lastRevision = '';
 }
 
-const app = new App({ name: 'agy-pulse', version: '0.4.2' }, {});
+const app = new App({ name: 'agy-pulse', version: '0.4.3' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
