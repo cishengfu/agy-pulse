@@ -27,9 +27,11 @@ import {
   getDataDir,
   getPublicConfig,
   getStoreRevision,
+  listArchiveMonths,
   listMessages,
   markAllRead,
   markMessagesRead,
+  readArchivedMonth,
   readConfig,
   readChatCredentials,
   readSecrets,
@@ -54,12 +56,19 @@ const DEFAULT_APP_HTML_PATH = path.resolve(
 );
 
 const PKG_VERSION = (() => {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    return pkg.version || '0.1.0';
-  } catch {
-    return '0.1.0';
+  for (const rel of ['../plugin.json', '../package.json']) {
+    try {
+      const raw = JSON.parse(
+        fs.readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/^\uFEFF/, '')
+      );
+      if (typeof raw?.version === 'string' && raw.version.trim()) {
+        return raw.version.trim();
+      }
+    } catch {
+      // 安装态仅携带 plugin.json，继续尝试兜底清单
+    }
   }
+  return '0.1.0';
 })();
 
 const SERVER_INFO = {
@@ -266,6 +275,7 @@ const TOOLS = [
       properties: {
         filter: { type: 'string' },
         query: { type: 'string' },
+        archiveMonth: { type: 'string', description: '可选历史冷归档月份（YYYY-MM），为空时读取热消息流。' },
         ifNoneMatch: { type: 'string', description: '可选上次快照指纹，未变化时直接返回 unchanged。' },
       },
     },
@@ -636,8 +646,9 @@ function inboxText(messages, counts, keys) {
 function buildSnapshotRevision(dataDir, opts = {}) {
   const filter = typeof opts.filter === 'string' && opts.filter ? opts.filter : 'all';
   const query = typeof opts.query === 'string' ? opts.query : '';
+  const archiveMonth = typeof opts.archiveMonth === 'string' ? opts.archiveMonth.trim() : '';
   return createHash('sha256')
-    .update(JSON.stringify([getStoreRevision(dataDir), filter, query]))
+    .update(JSON.stringify([getStoreRevision(dataDir), filter, query, archiveMonth]))
     .digest('hex')
     .slice(0, 16);
 }
@@ -649,14 +660,24 @@ function buildUiSnapshot(dataDir, opts = {}) {
   const filter = typeof opts.filter === 'string' && opts.filter ? opts.filter : 'all';
   const query = typeof opts.query === 'string' ? opts.query : '';
   const view = typeof opts.view === 'string' && opts.view ? opts.view : 'feed';
-  const revision = buildSnapshotRevision(dataDir, { filter, query });
+  const archiveMonth = typeof opts.archiveMonth === 'string' ? opts.archiveMonth.trim() : '';
+  const revision = buildSnapshotRevision(dataDir, { filter, query, archiveMonth });
+  const archiveMonths = listArchiveMonths(dataDir);
 
-  const { messages, counts } = listMessages(dataDir, {
+  const hotListing = listMessages(dataDir, {
     filter,
     query,
     includeArchived: filter === 'archived',
-    limit: 120,
+    limit: archiveMonth ? 1 : 120,
   });
+  const counts = hotListing.counts;
+  let messages = hotListing.messages;
+  let archiveTotal = 0;
+  if (archiveMonth) {
+    const archived = readArchivedMonth(dataDir, archiveMonth, { query, limit: 200 });
+    messages = archived.messages;
+    archiveTotal = archived.total;
+  }
 
   const rawState = readState(dataDir);
   // v0.1.0 could persist arbitrary gh stderr in both of these fields. Return
@@ -686,6 +707,9 @@ function buildUiSnapshot(dataDir, opts = {}) {
     view,
     filter,
     query,
+    archiveMonth,
+    archiveTotal,
+    archiveMonths,
     revision,
     messages,
     counts,
@@ -961,13 +985,14 @@ async function handleToolCall(name, args = {}) {
   if (name === 'pulse_ui_snapshot') {
     const filter = typeof args.filter === 'string' && args.filter ? args.filter : 'all';
     const query = typeof args.query === 'string' ? args.query : '';
-    const revision = buildSnapshotRevision(dataDir, { filter, query });
+    const archiveMonth = typeof args.archiveMonth === 'string' ? args.archiveMonth.trim() : '';
+    const revision = buildSnapshotRevision(dataDir, { filter, query, archiveMonth });
     const ifNoneMatch = typeof args.ifNoneMatch === 'string' ? args.ifNoneMatch.trim() : '';
     if (ifNoneMatch && ifNoneMatch === revision) {
       const unchanged = { unchanged: true, revision };
       return appResult(JSON.stringify(unchanged), unchanged);
     }
-    const snap = buildUiSnapshot(dataDir, { filter, query });
+    const snap = buildUiSnapshot(dataDir, { filter, query, archiveMonth });
     return appResult(JSON.stringify(snap), snap);
   }
 

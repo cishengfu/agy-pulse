@@ -17,6 +17,12 @@
         },
         "pulse_watchlist": {
           "eager": false
+        },
+        "pulse_sources": {
+          "eager": false
+        },
+        "pulse_ingest": {
+          "eager": false
         }
       }
     }

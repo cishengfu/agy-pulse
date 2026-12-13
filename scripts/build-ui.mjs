@@ -6,7 +6,7 @@ import esbuild from 'esbuild';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = path.join(REPO_ROOT, 'ui', 'src');
 const OUT_FILE = path.join(REPO_ROOT, 'ui', 'pulse.html');
-const MAX_BYTES = 1024 * 1024;
+export const MAX_UI_BYTES = 120 * 1024;
 
 async function main() {
   const entryJs = path.join(SRC_DIR, 'app.js');
@@ -29,7 +29,12 @@ async function main() {
   }
 
   const template = fs.readFileSync(templatePath, 'utf8');
-  const cssCode = fs.readFileSync(stylesPath, 'utf8');
+  const rawCss = fs.readFileSync(stylesPath, 'utf8');
+  const cssResult = await esbuild.transform(rawCss, {
+    loader: 'css',
+    minify: true,
+  });
+  const cssCode = cssResult.code || rawCss;
   const safeJs = jsCode.replace(/<\/script/gi, '<\\/script');
 
   const html = template
@@ -37,16 +42,18 @@ async function main() {
     .replace('/*__JS__*/', () => safeJs);
 
   const byteLen = Buffer.byteLength(html, 'utf8');
-  if (byteLen === 0 || byteLen >= MAX_BYTES) {
-    throw new Error(`pulse.html 体积异常：${byteLen} bytes（上限 ${MAX_BYTES} bytes）`);
+  if (byteLen === 0 || byteLen > MAX_UI_BYTES) {
+    throw new Error(`pulse.html 体积异常：${byteLen} bytes（上限 ${MAX_UI_BYTES} bytes）`);
   }
 
   fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
   fs.writeFileSync(OUT_FILE, html, 'utf8');
-  console.log(`已打包哈基信使单文件面板: ${OUT_FILE} (${(byteLen / 1024).toFixed(1)} KB)`);
+  console.log(`已打包哈基信使单文件面板: ${OUT_FILE} (${(byteLen / 1024).toFixed(1)} KB / 上限 ${(MAX_UI_BYTES / 1024).toFixed(0)} KB)`);
 }
 
-main().catch((err) => {
-  console.error('[agy-pulse:build-ui]', err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error('[agy-pulse:build-ui]', err);
+    process.exit(1);
+  });
+}

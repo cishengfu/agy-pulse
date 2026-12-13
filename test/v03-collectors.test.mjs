@@ -327,7 +327,7 @@ test('4. Gmail 受控入箱与 runPulsePoll 整合、MCP 脱敏及 UI 快照', a
 test('5. UI 沙盒冒烟：渲染多源卡片与清单区块并正确转义文本', () => {
   const source = fs
     .readFileSync(new URL('../ui/src/app.js', import.meta.url), 'utf8')
-    .replace(/^import\s*\{[^}]*\}\s*from '@modelcontextprotocol\/ext-apps';/, '');
+    .replace(/^import\s*\{[^}]*\}\s*from\s*['"][^'"]+['"];/, '');
   class MockApp {
     connect() {
       return new Promise(() => {});

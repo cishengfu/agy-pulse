@@ -79,7 +79,7 @@ npm run poll
 
 ## 架构留门与刻意暂缓项
 
-- **已实装可插拔槽位**：`lib/collectors/index.mjs` 已注册 `github`、`rss`、`local`，并通过 `pulse_ingest` 暴露标准受控入箱接口（当前开启 `source: "gmail"`）。
+- **已实装可插拔槽位**：`lib/collectors/index.mjs` 已注册 `github`、`rss`、`local`、`bilibili`，并通过 `pulse_ingest` 暴露标准受控入箱接口（当前开启 `source: "gmail"`）。
 - **刻意暂缓**：暂不内置原生 TLS 直连 IMAP 与应用专用密码存储（避免引入代理/弱加密维护面与凭据风险）；未来若有其他官方只读插件（如日程/工单）需要推入时间线，可直接复用 `pulse_ingest` 枚举扩展。
 
 ## 🐱 哈基开源插件家族与联动

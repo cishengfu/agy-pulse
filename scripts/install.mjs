@@ -160,7 +160,7 @@ export function installPlugin(opts = {}) {
   ) {
     throw new Error('安装目录与源码、数据目录或磁盘根目录冲突。');
   }
-  for (const name of ['config.json', 'state.json', 'messages.jsonl', 'secrets.json', 'notify-state.json']) {
+  for (const name of ['config.json', 'state.json', 'messages.jsonl', 'secrets.json', 'notify-state.json', 'unread-summary.json']) {
     checkChildPath(dataDir, name, 'file');
   }
 
@@ -218,6 +218,8 @@ export function installPlugin(opts = {}) {
     ['pulse_inbox', true],
     ['pulse_poll', false],
     ['pulse_watchlist', false],
+    ['pulse_sources', false],
+    ['pulse_ingest', false],
   ]) {
     ownTools[name] = { ...section(ownTools[name]), eager };
   }

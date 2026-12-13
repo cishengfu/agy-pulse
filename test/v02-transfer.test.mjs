@@ -322,7 +322,7 @@ test('5. MCP Server 端到端：短 key 投影下 prepare -> commit 闭环与跨
 test('6. 前端交互回归：多选整理状态与确认弹窗提交失败后保留用户输入草稿', async () => {
   const source = fs
     .readFileSync(new URL('../ui/src/app.js', import.meta.url), 'utf8')
-    .replace(/^import\s*\{[^}]*\}\s*from '@modelcontextprotocol\/ext-apps';/, '');
+    .replace(/^import\s*\{[^}]*\}\s*from\s*['"][^'"]+['"];/, '');
 
   const calls = [];
   const toast = {};

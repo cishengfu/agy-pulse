@@ -143,7 +143,7 @@ test('panel escapes remote text and blocks non-web URLs in both open-link implem
   }
   // Load the actual source. Stub its development-only SDK import and browser/host surfaces.
   const source = fs.readFileSync(new URL('../ui/src/app.js', import.meta.url), 'utf8')
-    .replace(/^import\s*\{[^}]*\}\s*from '@modelcontextprotocol\/ext-apps';/, '');
+    .replace(/^import\s*\{[^}]*\}\s*from\s*['"][^'"]+['"];/, '');
   const panel = vm.runInNewContext(source + '\n;({ state, renderFeedView, handleOpenUrl })', {
     App: MockApp, URL, document: { addEventListener() {}, getElementById() { return null; } },
     window: { open(url) { calls.push(['browser', url]); } },

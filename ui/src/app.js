@@ -2,7 +2,7 @@ import {
   App,
   applyDocumentTheme,
   applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+} from './mcp-bridge.js';
 
 const FILTER_TABS = [
   { id: 'all', label: '全部' },
@@ -16,6 +16,9 @@ const state = {
   view: 'feed',
   filter: 'all',
   query: '',
+  archiveMonth: '',
+  archiveMonths: [],
+  archiveTotal: 0,
   messages: [],
   counts: { total: 0, unread: 0, signals: 0, pinned: 0, archived: 0 },
   config: null,
@@ -184,6 +187,9 @@ function syncSettingsFormFromConfig(config) {
 function applySnapshot(payload, opts = {}) {
   if (!payload || typeof payload !== 'object') return;
   if (Array.isArray(payload.messages)) state.messages = payload.messages;
+  if (Array.isArray(payload.archiveMonths)) state.archiveMonths = payload.archiveMonths;
+  if (typeof payload.archiveMonth === 'string') state.archiveMonth = payload.archiveMonth;
+  if (typeof payload.archiveTotal === 'number') state.archiveTotal = payload.archiveTotal;
   if (payload.counts) state.counts = payload.counts;
   if (payload.config) {
     state.config = payload.config;
@@ -211,7 +217,8 @@ function applySnapshot(payload, opts = {}) {
     typeof payload.revision === 'string' &&
     payload.revision &&
     (!payload.filter || payload.filter === state.filter) &&
-    (payload.query === undefined || payload.query === state.query)
+    (payload.query === undefined || payload.query === state.query) &&
+    (payload.archiveMonth === undefined || payload.archiveMonth === state.archiveMonth)
   ) {
     state.lastRevision = payload.revision;
   } else if (Array.isArray(payload.messages)) {
@@ -310,6 +317,7 @@ async function syncIfChanged(reason = 'poll') {
     const args = {
       filter: state.filter,
       query: state.query,
+      ...(state.archiveMonth ? { archiveMonth: state.archiveMonth } : {}),
       ...(state.lastRevision ? { ifNoneMatch: state.lastRevision } : {}),
     };
     const { payload } = await callAppTool('pulse_ui_snapshot', args);
@@ -348,6 +356,7 @@ async function refreshSnapshot(opts = {}) {
     const { payload } = await callAppTool('pulse_ui_snapshot', {
       filter: state.filter,
       query: state.query,
+      ...(state.archiveMonth ? { archiveMonth: state.archiveMonth } : {}),
     });
     if (ticket !== readEpoch) return;
     if (manual && payload) {
@@ -855,20 +864,41 @@ function renderTopbar() {
 function renderFeedView() {
   const msgMap = new Map(state.messages.map((m) => [m.id, m]));
   const selectedCount = state.selectedIds.size;
+  const isArchiveView = Boolean(state.archiveMonth);
+  const archivePickerHtml = state.archiveMonths.length > 0
+    ? `<select class="select" id="select-archive-month" style="width:auto; min-width:132px; padding:4px 8px; font-size:12px;" title="翻查按月冷归档历史消息">
+        <option value="" ${!isArchiveView ? 'selected' : ''}>实时消息流</option>
+        ${state.archiveMonths
+          .map(
+            (a) =>
+              `<option value="${escapeHtml(a.month)}" ${state.archiveMonth === a.month ? 'selected' : ''}>归档 ${escapeHtml(a.month)}（${a.count}）</option>`
+          )
+          .join('')}
+      </select>`
+    : '';
   const filterBar = `
     <div class="toolbar">
       <div class="filter-pills">
         ${FILTER_TABS.map(
           (t) =>
-            `<button class="pill ${state.filter === t.id ? 'active' : ''}" data-filter="${t.id}">${t.label}</button>`
+            `<button class="pill ${!isArchiveView && state.filter === t.id ? 'active' : ''}" data-filter="${t.id}">${t.label}</button>`
         ).join('')}
       </div>
       <div class="toolbar-actions">
+        ${archivePickerHtml}
         <input class="search-input" id="input-search" type="search" placeholder="搜索仓库/标题/内容…" value="${escapeHtml(state.query)}" />
-        <button class="btn btn-sm ${state.selectMode ? 'btn-active' : ''}" id="btn-toggle-select" title="勾选多条备忘或情报一键合并 / AI 整理">☑ 多选整理</button>
-        ${state.counts.unread > 0 ? '<button class="btn btn-sm" id="btn-mark-all-read">全部已读</button>' : ''}
+        ${!isArchiveView ? `<button class="btn btn-sm ${state.selectMode ? 'btn-active' : ''}" id="btn-toggle-select" title="勾选多条备忘或情报一键合并 / AI 整理">☑ 多选整理</button>` : ''}
+        ${!isArchiveView && state.counts.unread > 0 ? '<button class="btn btn-sm" id="btn-mark-all-read">全部已读</button>' : ''}
       </div>
     </div>
+    ${
+      isArchiveView
+        ? `<div class="reply-banner" style="margin:6px 12px 0; border-radius:8px;">
+            <span>正在浏览历史冷归档 <strong>${escapeHtml(state.archiveMonth)}</strong>（共 ${state.archiveTotal || state.messages.length} 条，只读不占热路径）</span>
+            <button class="btn btn-sm" id="btn-exit-archive">返回实时消息流</button>
+          </div>`
+        : ''
+    }
   `;
 
   let timelineHtml = '';
@@ -922,7 +952,7 @@ function renderFeedView() {
                   <div class="bubble-brief">${formatLightMarkdown(brief)}</div>
                   <div class="bubble-foot">
                     <span>${state.selectMode ? '点击选中或取消勾选' : '点击展开详细资料 ▾'}</span>
-                    <button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>
+                    ${!isArchiveView ? `<button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>` : '<span class="badge badge-neutral">冷归档</span>'}
                   </div>
                 </div>
               </article>
@@ -953,17 +983,17 @@ function renderFeedView() {
                 <div class="card-body">${formatLightMarkdown(m.body)}</div>
                 <div class="card-actions">
                   ${link ? `<button class="btn btn-sm" data-open-url="${escapeHtml(link)}">打开链接 ↗</button>` : ''}
-                  <button class="btn btn-sm" data-reply-id="${escapeHtml(m.id)}">引用回复</button>
-                  <button class="btn btn-sm" data-transfer-id="${escapeHtml(m.id)}">转存</button>
-                  <button class="btn btn-sm" data-send-engineer="${escapeHtml(m.id)}" ${isSendingEng ? 'disabled' : ''}>${isSendingEng ? '入队中…' : '送去学习'}</button>
+                  ${!isArchiveView ? `<button class="btn btn-sm" data-reply-id="${escapeHtml(m.id)}">引用回复</button>` : ''}
+                  ${!isArchiveView ? `<button class="btn btn-sm" data-transfer-id="${escapeHtml(m.id)}">转存</button>` : ''}
+                  ${!isArchiveView ? `<button class="btn btn-sm" data-send-engineer="${escapeHtml(m.id)}" ${isSendingEng ? 'disabled' : ''}>${isSendingEng ? '入队中…' : '送去学习'}</button>` : ''}
                   ${
                     state.canSendMessage
                       ? `<button class="btn btn-sm" data-handoff-chat="${escapeHtml(m.id)}">展开深聊</button>`
                       : ''
                   }
-                  <button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>
-                  <button class="btn btn-sm btn-ghost" data-mark-action="${m.pinned ? 'unpin' : 'pin'}" data-id="${escapeHtml(m.id)}">${m.pinned ? '取消置顶' : '置顶'}</button>
-                  <button class="btn btn-sm btn-ghost" data-mark-action="${m.archived ? 'unarchive' : 'archive'}" data-id="${escapeHtml(m.id)}">${m.archived ? '恢复' : '归档'}</button>
+                  ${!isArchiveView ? `<button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>` : ''}
+                  ${!isArchiveView ? `<button class="btn btn-sm btn-ghost" data-mark-action="${m.pinned ? 'unpin' : 'pin'}" data-id="${escapeHtml(m.id)}">${m.pinned ? '取消置顶' : '置顶'}</button>` : ''}
+                  ${!isArchiveView ? `<button class="btn btn-sm btn-ghost" data-mark-action="${m.archived ? 'unarchive' : 'archive'}" data-id="${escapeHtml(m.id)}">${m.archived ? '恢复' : '归档'}</button>` : ''}
                 </div>
               </div>
             </article>
@@ -983,8 +1013,8 @@ function renderFeedView() {
               ${selectBox}
               <span>${isUser ? '我' : `哈基信使${m.meta?.model ? ` · ${escapeHtml(m.meta.model)}` : ''}`}</span>
               <span>${escapeHtml(formatShortTime(m.ts))}</span>
-              <button class="btn btn-sm btn-ghost" data-transfer-id="${escapeHtml(m.id)}">转存</button>
-              <button class="btn btn-sm btn-danger" data-mark-action="delete" data-id="${escapeHtml(m.id)}">删</button>
+              ${!isArchiveView ? `<button class="btn btn-sm btn-ghost" data-transfer-id="${escapeHtml(m.id)}">转存</button>` : ''}
+              ${!isArchiveView ? `<button class="btn btn-sm btn-danger" data-mark-action="delete" data-id="${escapeHtml(m.id)}">删</button>` : ''}
             </div>
           </div>
         `;
@@ -1369,14 +1399,17 @@ function renderSettingsView() {
             </select>
           </div>
           <div class="field">
-            <label>模型名称</label>
-            <input class="input" id="set-model" placeholder="${f.provider === 'gemini' ? '默认 gemini-2.5-flash' : '默认 gpt-4o-mini'}" value="${escapeHtml(f.model)}" />
+            <label>模型名称（可点选预设或手填任意模型 ID）</label>
+            <input class="input" id="set-model" placeholder="${f.provider === 'gemini' ? '默认 gemini-3.8-flash（支持任意自定义 ID）' : '默认 gpt-5.4-mini（支持任意自定义 ID）'}" value="${escapeHtml(f.model)}" />
           </div>
         </div>
         <div class="chip-row">
-          <button class="preset-chip" data-preset-provider="gemini" data-preset-model="gemini-2.5-flash">gemini-2.5-flash</button>
-          <button class="preset-chip" data-preset-provider="openai" data-preset-model="gpt-4o-mini">gpt-4o-mini</button>
-          <button class="preset-chip" data-preset-provider="openai" data-preset-model="gpt-5-mini">gpt-5-mini</button>
+          <button class="preset-chip" data-preset-provider="gemini" data-preset-model="gemini-3.8-flash">gemini-3.8-flash</button>
+          <button class="preset-chip" data-preset-provider="gemini" data-preset-model="gemini-4-hydrogen">gemini-4-hydrogen</button>
+          <button class="preset-chip" data-preset-provider="gemini" data-preset-model="gemini-4-neon">gemini-4-neon</button>
+          <button class="preset-chip" data-preset-provider="openai" data-preset-model="gpt-5.4-mini">gpt-5.4-mini</button>
+          <button class="preset-chip" data-preset-provider="openai" data-preset-model="gpt-6.1-terra">gpt-6.1-terra</button>
+          <button class="preset-chip" data-preset-provider="openai" data-preset-model="gpt-6.2-sol">gpt-6.2-sol</button>
         </div>
         <div class="field">
           <label>自定义 Base URL（留空使用官方默认地址）</label>
@@ -1648,10 +1681,25 @@ function bindEvents() {
 
   document.querySelectorAll('[data-filter]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      state.archiveMonth = '';
       state.filter = btn.getAttribute('data-filter') || 'all';
       state.shouldScrollBottom = true;
       await refreshSnapshot();
     });
+  });
+
+  document.getElementById('select-archive-month')?.addEventListener('change', async (e) => {
+    state.archiveMonth = e.target.value || '';
+    state.selectMode = false;
+    state.selectedIds.clear();
+    state.shouldScrollBottom = !state.archiveMonth;
+    await refreshSnapshot();
+  });
+
+  document.getElementById('btn-exit-archive')?.addEventListener('click', async () => {
+    state.archiveMonth = '';
+    state.shouldScrollBottom = true;
+    await refreshSnapshot();
   });
 
   const searchInput = document.getElementById('input-search');

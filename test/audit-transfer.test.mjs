@@ -153,7 +153,7 @@ function panel() {
     callServerTool() { return new Promise(resolve => { finish = p => resolve({ structuredContent: p }); }); }
   }
   const code = fs.readFileSync(new URL('../ui/src/app.js', import.meta.url), 'utf8')
-    .replace(/^import\s*\{[^}]*\}\s*from '@modelcontextprotocol\/ext-apps';/, '');
+    .replace(/^import\s*\{[^}]*\}\s*from\s*['"][^'"]+['"];/, '');
   const toast = {};
   const document = { getElementById(id) { return id === 'pulse-toast' ? toast : null; }, querySelectorAll() { return []; }, addEventListener() {} };
   const ui = vm.runInNewContext(code + '\n;({state, openTransferModal, handleCommitTransfer, closeTransferModal})',

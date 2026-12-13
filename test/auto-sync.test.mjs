@@ -11,7 +11,7 @@ import { appendMessage, saveConfig, saveSecrets } from '../lib/store.mjs';
 const SERVER_PATH = fileURLToPath(new URL('../scripts/mcp-server.mjs', import.meta.url));
 const APP_SRC = fs
   .readFileSync(new URL('../ui/src/app.js', import.meta.url), 'utf8')
-  .replace(/^import\s*\{[^}]*\}\s*from '@modelcontextprotocol\/ext-apps';/, '');
+  .replace(/^import\s*\{[^}]*\}\s*from\s*['"][^'"]+['"];/, '');
 
 function callMcp(dir, name, args = {}) {
   const proc = spawnSync(process.execPath, [SERVER_PATH], {

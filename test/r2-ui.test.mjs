@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 test('清空密钥按钮在失败后保留保存状态，重试成功后才更新面板', async () => {
   const source = fs.readFileSync(new URL('../ui/src/app.js', import.meta.url), 'utf8')
-    .replace(/^import\s*\{[^}]*\}\s*from '@modelcontextprotocol\/ext-apps';/, '');
+    .replace(/^import\s*\{[^}]*\}\s*from\s*['"][^'"]+['"];/, '');
   let click;
   let outcome = 'transport';
   const calls = [];
