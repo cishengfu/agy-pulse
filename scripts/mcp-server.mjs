@@ -15,6 +15,7 @@ import {
   listKnownWorkspaces,
   organizeTransferWithAi,
   sendMessageToEngineer,
+  sendMessageToPorter,
 } from '../lib/transfer.mjs';
 import {
   addBilibiliSource,
@@ -193,8 +194,8 @@ const TOOLS = [
         },
         url: { type: 'string', description: 'RSS/Atom 订阅地址（add_rss / remove_rss）。' },
         id: { type: 'string', description: '条目 ID（remove_rss / remove_reminder / update_bilibili / remove_bilibili）。' },
-        target: { type: 'string', description: 'B 站公开收藏夹链接/media_id 或合集链接（add_bilibili / update_bilibili / remove_bilibili）。' },
-        kind: { type: 'string', enum: ['auto', 'fav', 'season'], description: 'B 站公开源类型（auto / fav / season）。' },
+        target: { type: 'string', description: 'B 站公开收藏夹链接/media_id、合集链接或旧版视频列表链接（add_bilibili / update_bilibili / remove_bilibili）。' },
+        kind: { type: 'string', enum: ['auto', 'fav', 'season', 'series'], description: 'B 站公开源类型（auto / fav / season / series）。' },
         title: { type: 'string', description: '订阅标题或复查提醒标题。' },
         note: { type: 'string', description: '可选备注。' },
         autoLearn: { type: 'boolean', description: 'B 站源新增内容是否自动直通哈基工程师待学队列（add_bilibili / update_bilibili）。' },
@@ -204,6 +205,8 @@ const TOOLS = [
           enum: ['skip_auto', 'tag_only', 'allow'],
           description: 'B 站源非插件主线分流策略：skip_auto（默认不直塞）/ tag_only（入队打标）/ allow（放行）。',
         },
+        autoPorter: { type: 'boolean', description: 'B 站源新增视频是否自动派单至哈基搬运工队列（add_bilibili / update_bilibili）。' },
+        porterTargetSubdir: { type: 'string', description: '自动派单给搬运工时的可选落盘相对子目录（禁止 .. 或绝对路径）。' },
         keywords: {
           type: 'array',
           items: { type: 'string' },
@@ -371,12 +374,14 @@ const TOOLS = [
         url: { type: 'string' },
         id: { type: 'string' },
         target: { type: 'string' },
-        kind: { type: 'string', enum: ['auto', 'fav', 'season'] },
+        kind: { type: 'string', enum: ['auto', 'fav', 'season', 'series'] },
         title: { type: 'string' },
         note: { type: 'string' },
         autoLearn: { type: 'boolean' },
         defaultCategory: { type: 'string' },
         nonPluginPolicy: { type: 'string', enum: ['skip_auto', 'tag_only', 'allow'] },
+        autoPorter: { type: 'boolean' },
+        porterTargetSubdir: { type: 'string' },
         keywords: { type: 'array', items: { type: 'string' } },
         path: { type: 'string' },
         name: { type: 'string' },
@@ -506,6 +511,25 @@ const TOOLS = [
   {
     name: 'pulse_ui_send_engineer',
     description: '（仅面板调用）将指定信使消息安全入队至哈基工程师待消化学习队列（sourceType=pulse）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        messageId: { type: 'string' },
+        force: { type: 'boolean' },
+        filter: { type: 'string' },
+        query: { type: 'string' },
+      },
+      required: ['messageId'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'pulse_ui_send_porter',
+    description: '（仅面板调用）将指定信使消息安全派单至哈基搬运工收件箱（~/.agy-porter/inbox/）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -700,7 +724,7 @@ function buildUiSnapshot(dataDir, opts = {}) {
   const lastPollError = rawState.lastPollError ?
     (categories.find((msg) => rawState.lastPollError.endsWith(msg)) || '上次巡检有异常，可重新巡检查看。') : '';
   const summaryRe =
-    /^巡检 (?:\d+ 个数据源|(?:\d+ 个仓库、\d+ 条 Issue|\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源)(?:、(?:\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源))*?)，(?:新增 \d+ 条动态(?:，自动送入工程师待学队列 \d+ 条)?(?:，分流非主线 \d+ 条)?|暂无新动态)。$/u;
+    /^巡检 (?:\d+ 个数据源|(?:\d+ 个仓库、\d+ 条 Issue|\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源)(?:、(?:\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源))*?)，(?:新增 \d+ 条动态(?:，自动送入工程师待学队列 \d+ 条)?(?:，分流非主线 \d+ 条)?(?:，自动入队搬运工 \d+ 条)?|暂无新动态)。$/u;
   const lastPollSummary = summaryRe.test(rawState.lastPollSummary)
     ? rawState.lastPollSummary : lastPollError;
   return {
@@ -907,7 +931,7 @@ async function handleToolCall(name, args = {}) {
     } else if (action === 'remove_reminder') {
       actionInfo = removeLocalReminder(dataDir, args.id || '');
     } else if (action === 'add_bilibili') {
-      if (!args.target?.trim()) throw new PublicError('请填写 B 站公开收藏夹或合集链接 / ID。');
+      if (!args.target?.trim()) throw new PublicError('请填写 B 站公开收藏夹、合集或视频列表链接 / ID。');
       actionInfo = addBilibiliSource(dataDir, {
         target: args.target,
         kind: args.kind || 'auto',
@@ -916,12 +940,16 @@ async function handleToolCall(name, args = {}) {
         ...(typeof args.autoLearn === 'boolean' ? { autoLearn: args.autoLearn } : {}),
         ...(typeof args.defaultCategory === 'string' ? { defaultCategory: args.defaultCategory } : {}),
         ...(typeof args.nonPluginPolicy === 'string' ? { nonPluginPolicy: args.nonPluginPolicy } : {}),
+        ...(typeof args.autoPorter === 'boolean' ? { autoPorter: args.autoPorter } : {}),
+        ...(typeof args.porterTargetSubdir === 'string' ? { porterTargetSubdir: args.porterTargetSubdir } : {}),
       });
     } else if (action === 'update_bilibili') {
       actionInfo = updateBilibiliSource(dataDir, args.id || args.target || '', {
         ...(typeof args.autoLearn === 'boolean' ? { autoLearn: args.autoLearn } : {}),
         ...(typeof args.defaultCategory === 'string' ? { defaultCategory: args.defaultCategory } : {}),
         ...(typeof args.nonPluginPolicy === 'string' ? { nonPluginPolicy: args.nonPluginPolicy } : {}),
+        ...(typeof args.autoPorter === 'boolean' ? { autoPorter: args.autoPorter } : {}),
+        ...(typeof args.porterTargetSubdir === 'string' ? { porterTargetSubdir: args.porterTargetSubdir } : {}),
         ...(typeof args.title === 'string' ? { title: args.title } : {}),
         ...(typeof args.note === 'string' ? { note: args.note } : {}),
         ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
@@ -962,7 +990,7 @@ async function handleToolCall(name, args = {}) {
         `- B 站公开雷达（零 Cookie）：${bili.enabled ? '开启' : '关闭'}（${bili.sources.length} 个公开源）`,
         ...bili.sources.map(
           (s) =>
-            `  • [${s.id}] (${s.kind === 'season' ? '合集' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}${s.autoLearn ? `｜自动送学:开启${s.defaultCategory ? `(${s.defaultCategory})` : ''}｜非主线:${s.nonPluginPolicy || 'skip_auto'}` : ''}`
+            `  • [${s.id}] (${s.kind === 'season' ? '合集' : s.kind === 'series' ? '视频列表' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}${s.autoLearn ? `｜自动送学:开启${s.defaultCategory ? `(${s.defaultCategory})` : ''}｜非主线:${s.nonPluginPolicy || 'skip_auto'}` : ''}${s.autoPorter ? `｜自动搬运:开启${s.porterTargetSubdir ? `(${s.porterTargetSubdir})` : ''}` : ''}`
         ),
         `- Gmail 受控入箱：${cfg.collectors.gmail.enabled !== false ? '开启' : '关闭'}（通过 pulse_ingest 接收官方 gmail 插件投递）`,
       ];
@@ -1195,6 +1223,18 @@ async function handleToolCall(name, args = {}) {
     });
     const snap = buildUiSnapshot(dataDir, { filter: args.filter || 'all', query: args.query || '' });
     const payload = { ...snap, engineerResult };
+    return appResult(JSON.stringify(payload), payload);
+  }
+
+  if (name === 'pulse_ui_send_porter') {
+    const rawMsgId = typeof args.messageId === 'string' ? args.messageId.trim() : '';
+    if (!rawMsgId) throw new PublicError('缺少要投递的消息 ID。');
+    const resolvedId = resolvePresentedIds(dataDir, [rawMsgId])[0];
+    const porterResult = sendMessageToPorter(dataDir, resolvedId, {
+      ...(args.force === true ? { force: true } : {}),
+    });
+    const snap = buildUiSnapshot(dataDir, { filter: args.filter || 'all', query: args.query || '' });
+    const payload = { ...snap, porterResult };
     return appResult(JSON.stringify(payload), payload);
   }
 

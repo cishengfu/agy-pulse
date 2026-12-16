@@ -11,6 +11,8 @@
   --bd-2: var(--color-border-secondary, #e7ebf2);
   --accent: var(--color-ring-info, #2563eb);
   --accent-soft: rgba(37, 99, 235, 0.12);
+  --porter-fg: #263f5c;
+  --porter-bg: rgba(38, 63, 92, 0.13);
   --ok: var(--color-text-success, #15803d);
   --ok-bg: rgba(21, 128, 61, 0.12);
   --warn: var(--color-text-warning, #b45309);
@@ -37,6 +39,8 @@
     --bd-2: var(--color-border-secondary, #232b39);
     --accent: var(--color-ring-info, #60a5fa);
     --accent-soft: rgba(96, 165, 250, 0.16);
+    --porter-fg: #8ab4e6;
+    --porter-bg: rgba(138, 180, 230, 0.16);
     --ok: var(--color-text-success, #4ade80);
     --ok-bg: rgba(74, 222, 128, 0.14);
     --warn: var(--color-text-warning, #fbbf24);
@@ -61,6 +65,8 @@
   --bd-2: var(--color-border-secondary, #232b39);
   --accent: var(--color-ring-info, #60a5fa);
   --accent-soft: rgba(96, 165, 250, 0.16);
+  --porter-fg: #8ab4e6;
+  --porter-bg: rgba(138, 180, 230, 0.16);
   --ok: var(--color-text-success, #4ade80);
   --ok-bg: rgba(74, 222, 128, 0.14);
   --warn: var(--color-text-warning, #fbbf24);
@@ -646,6 +652,11 @@ textarea {
 .source-chip.bili {
   background: rgba(251, 114, 153, 0.14);
   color: #e0527b;
+}
+
+.source-chip.porter {
+  background: var(--porter-bg);
+  color: var(--porter-fg);
 }
 
 .unread-dot {

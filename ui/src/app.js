@@ -55,7 +55,10 @@ const state = {
   biliNoteInput: '',
   biliAutoLearnInput: false,
   biliCategoryInput: '',
+  biliAutoPorterInput: false,
+  biliPorterSubdirInput: '',
   sendingEngineerId: '',
+  sendingPorterId: '',
   settingsForm: null,
   testResultMsg: '',
   toast: '',
@@ -679,6 +682,7 @@ function sourceBadgeLabel(msg) {
   if (msg.source === 'local-reminder') return { label: '到期复查', shortLabel: '复查', cls: 'reminder' };
   if (msg.source === 'gmail') return { label: 'Gmail 哨兵', shortLabel: '邮件', cls: 'gmail' };
   if (msg.source === 'bilibili') return { label: 'B 站公开源', shortLabel: 'B站', cls: 'bili' };
+  if (msg.source === 'porter') return { label: '哈基搬运工', shortLabel: '搬运', cls: 'porter' };
   return { label: msg.source || '动态', shortLabel: '动态', cls: '' };
 }
 
@@ -960,8 +964,20 @@ function renderFeedView() {
           }
 
           const link = webLink(m.url);
-          const detailTag = m.meta?.repo || m.meta?.feedTitle || m.meta?.sourceName || m.meta?.repoName || m.meta?.from || m.meta?.dueDate || '';
+          const detailTag =
+            m.meta?.repo ||
+            m.meta?.feedTitle ||
+            m.meta?.sourceName ||
+            m.meta?.repoName ||
+            m.meta?.from ||
+            m.meta?.dueDate ||
+            (m.source === 'porter' ? '入库回执' : '');
           const isSendingEng = state.sendingEngineerId === m.id;
+          const isSendingPorter = state.sendingPorterId === m.id;
+          const canSendPorter =
+            !isArchiveView &&
+            m.source !== 'porter' &&
+            (m.source === 'bilibili' || /bilibili\.com|b23\.tv|\bBV1[0-9A-Za-z]{9}\b/i.test(`${m.url || ''}\n${m.body || ''}`));
           return `
             <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
               <div class="signal-card is-expanded ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}">
@@ -986,6 +1002,7 @@ function renderFeedView() {
                   ${!isArchiveView ? `<button class="btn btn-sm" data-reply-id="${escapeHtml(m.id)}">引用回复</button>` : ''}
                   ${!isArchiveView ? `<button class="btn btn-sm" data-transfer-id="${escapeHtml(m.id)}">转存</button>` : ''}
                   ${!isArchiveView ? `<button class="btn btn-sm" data-send-engineer="${escapeHtml(m.id)}" ${isSendingEng ? 'disabled' : ''}>${isSendingEng ? '入队中…' : '送去学习'}</button>` : ''}
+                  ${canSendPorter ? `<button class="btn btn-sm" data-send-porter="${escapeHtml(m.id)}" ${isSendingPorter ? 'disabled' : ''}>${isSendingPorter ? '派单中…' : '交给搬运工'}</button>` : ''}
                   ${
                     state.canSendMessage
                       ? `<button class="btn btn-sm" data-handoff-chat="${escapeHtml(m.id)}">展开深聊</button>`
@@ -1260,18 +1277,18 @@ function renderWatchlistView() {
 
       <section class="panel-section">
         <div class="modal-head">
-          <h3 class="section-title">B 站公开收藏夹 / 合集雷达（零 Cookie）</h3>
+          <h3 class="section-title">B 站公开收藏夹 / 合集 / 列表雷达（零 Cookie）</h3>
           <label class="checkbox-row" style="font-size:12px;">
             <input type="checkbox" id="chk-bili-enabled" ${bili.enabled ? 'checked' : ''} />
             <span>启用 B 站巡检</span>
           </label>
         </div>
-        <p class="section-sub">仅走免 Cookie 公开只读接口（支持公开收藏夹链接 / <code>media_id</code> 与 UP 主合集链接）；追 UP 主全量投稿请用上方 RSS 雷达。</p>
+        <p class="section-sub">仅走免 Cookie 公开只读接口（支持公开收藏夹链接 / <code>media_id</code>、UP 主合集及旧版视频列表）；追 UP 主全量投稿请用上方 RSS 雷达。</p>
         <div class="sub-panel-card">
-          <div class="sub-panel-title">① 添加新的 B 站收藏夹 / 合集</div>
+          <div class="sub-panel-title">① 添加新的 B 站收藏夹 / 合集 / 视频列表</div>
           <div class="form-row">
             <div class="field" style="flex:2;">
-              <input class="input" id="bili-target-input" placeholder="公开收藏夹链接、media_id 或 UP 主合集链接" value="${escapeHtml(state.biliTargetInput)}" />
+              <input class="input" id="bili-target-input" placeholder="公开收藏夹、合集或视频列表链接 / ID（如 series:mid:sid）" value="${escapeHtml(state.biliTargetInput)}" />
             </div>
             <div class="field">
               <input class="input" id="bili-title-input" placeholder="可选别名" value="${escapeHtml(state.biliTitleInput)}" />
@@ -1280,6 +1297,9 @@ function renderWatchlistView() {
           <div class="form-row">
             <div class="field">
               <input class="input" id="bili-note-input" placeholder="可选备注（如：Unity / 插件灵感）" value="${escapeHtml(state.biliNoteInput)}" />
+            </div>
+            <div class="field">
+              <input class="input" id="bili-porter-subdir-input" placeholder="可选搬运子目录（如 B站 - up主合集/某UP）" value="${escapeHtml(state.biliPorterSubdirInput)}" />
             </div>
             <div class="field" style="max-width:170px;">
               <select class="select" id="bili-category-select" title="自动送学时的预设分类">
@@ -1299,8 +1319,12 @@ function renderWatchlistView() {
             <input type="checkbox" id="chk-bili-add-autolearn" ${state.biliAutoLearnInput ? 'checked' : ''} />
             <span>添加这个新源时默认开启「新视频自动送进哈基工程师待学队列」（仅作用于本次新建，不影响下方已添加的源；首次建基线不灌历史旧视频，单轮上限 10 条）</span>
           </label>
+          <label class="checkbox-row" style="font-size:12px; margin-top:4px;">
+            <input type="checkbox" id="chk-bili-add-autoporter" ${state.biliAutoPorterInput ? 'checked' : ''} />
+            <span>添加这个新源时开启「新视频自动入队给哈基搬运工」（仅当本机已安装 agy-porter 时生效，自动跳过本地存量，单轮上限 10 条）</span>
+          </label>
         </div>
-        <div class="sub-panel-title" style="margin-top:10px;">② 已添加的 B 站源（每条独立控制是否直通工程师）</div>
+        <div class="sub-panel-title" style="margin-top:10px;">② 已添加的 B 站源（每条独立控制直通学习与自动搬运）</div>
         <div class="watch-list">
           ${
             (bili.sources || []).length === 0
@@ -1310,7 +1334,7 @@ function renderWatchlistView() {
                     (s) => `
                       <div class="watch-item">
                         <div>
-                          <div class="watch-repo">${escapeHtml(s.title || s.targetId)} <span class="badge badge-neutral">${s.kind === 'season' ? '合集' : '收藏夹'}</span>${s.autoLearn ? ` <span class="badge badge-ok">自动直通学习${s.defaultCategory ? ` · ${escapeHtml(s.defaultCategory)}` : ''}</span>` : ''}</div>
+                          <div class="watch-repo">${escapeHtml(s.title || s.targetId)} <span class="badge badge-neutral">${s.kind === 'season' ? '合集' : s.kind === 'series' ? '视频列表' : '收藏夹'}</span>${s.autoLearn ? ` <span class="badge badge-ok">自动直通学习${s.defaultCategory ? ` · ${escapeHtml(s.defaultCategory)}` : ''}</span>` : ''}${s.autoPorter ? ` <span class="badge badge-ok">自动搬运${s.porterTargetSubdir ? ` · ${escapeHtml(s.porterTargetSubdir)}` : ''}</span>` : ''}</div>
                           <div class="watch-note">${escapeHtml(s.canonicalUrl || s.targetId)}${s.note ? ` · ${escapeHtml(s.note)}` : ''}</div>
                         </div>
                         <div style="display:flex; gap:6px; align-items:center; flex-shrink:0; flex-wrap:wrap;">
@@ -1324,6 +1348,7 @@ function renderWatchlistView() {
                               : ''
                           }
                           <button class="btn btn-sm ${s.autoLearn ? 'btn-toggle-on' : 'btn-toggle-off'}" aria-pressed="${s.autoLearn ? 'true' : 'false'}" title="仅控制当前这条已添加的 B 站源是否自动直通哈基工程师，点击切换" data-bili-toggle-autolearn="${escapeHtml(s.id)}" data-autolearn-next="${s.autoLearn ? '0' : '1'}">${s.autoLearn ? '本源直通：已开' : '本源直通：已关'}</button>
+                          <button class="btn btn-sm ${s.autoPorter ? 'btn-toggle-on' : 'btn-toggle-off'}" aria-pressed="${s.autoPorter ? 'true' : 'false'}" title="仅控制当前这条已添加的 B 站源是否自动派单给哈基搬运工，点击切换" data-bili-toggle-autoporter="${escapeHtml(s.id)}" data-autoporter-next="${s.autoPorter ? '0' : '1'}">${s.autoPorter ? '自动搬运：已开' : '自动搬运：已关'}</button>
                           <button class="btn btn-sm btn-danger" data-bili-remove="${escapeHtml(s.id)}">移除</button>
                         </div>
                       </div>
@@ -1774,6 +1799,36 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll('[data-send-porter]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = btn.getAttribute('data-send-porter');
+      if (!id || state.sendingPorterId) return;
+      state.sendingPorterId = id;
+      render();
+      try {
+        invalidateSnapshot();
+        const { payload } = await callAppTool('pulse_ui_send_porter', {
+          messageId: id,
+          filter: state.filter,
+          query: state.query,
+        });
+        applySnapshot(payload);
+        const res = payload?.porterResult;
+        if (res?.duplicate) {
+          showToast(`搬运工已存在（${res.duplicateReason || res.duplicateStatus || '已入库'}）`);
+        } else {
+          showToast(`已派单给哈基搬运工（${res?.id || '成功'}）`);
+        }
+      } catch (err) {
+        showToast(err?.message || '交给搬运工失败');
+      } finally {
+        state.sendingPorterId = '';
+        render();
+      }
+    });
+  });
+
   document.getElementById('btn-toggle-select')?.addEventListener('click', () => {
     state.selectMode = !state.selectMode;
     if (!state.selectMode) state.selectedIds.clear();
@@ -1973,8 +2028,10 @@ function bindEvents() {
   document.getElementById('bili-target-input')?.addEventListener('input', (e) => { state.biliTargetInput = e.target.value; });
   document.getElementById('bili-title-input')?.addEventListener('input', (e) => { state.biliTitleInput = e.target.value; });
   document.getElementById('bili-note-input')?.addEventListener('input', (e) => { state.biliNoteInput = e.target.value; });
+  document.getElementById('bili-porter-subdir-input')?.addEventListener('input', (e) => { state.biliPorterSubdirInput = e.target.value; });
   document.getElementById('bili-category-select')?.addEventListener('change', (e) => { state.biliCategoryInput = e.target.value; });
   document.getElementById('chk-bili-add-autolearn')?.addEventListener('change', (e) => { state.biliAutoLearnInput = Boolean(e.target.checked); });
+  document.getElementById('chk-bili-add-autoporter')?.addEventListener('change', (e) => { state.biliAutoPorterInput = Boolean(e.target.checked); });
 
   const toggleSource = async (collector, enabled, label) => {
     try {
@@ -2006,12 +2063,16 @@ function bindEvents() {
         note: state.biliNoteInput.trim(),
         autoLearn: Boolean(state.biliAutoLearnInput),
         defaultCategory: state.biliCategoryInput.trim(),
+        autoPorter: Boolean(state.biliAutoPorterInput),
+        porterTargetSubdir: state.biliPorterSubdirInput.trim(),
       });
       state.biliTargetInput = '';
       state.biliTitleInput = '';
       state.biliNoteInput = '';
       state.biliAutoLearnInput = false;
       state.biliCategoryInput = '';
+      state.biliAutoPorterInput = false;
+      state.biliPorterSubdirInput = '';
       applySnapshot(payload);
       showToast('已添加 B 站公开源并开启巡检');
     } catch (err) {
@@ -2032,6 +2093,25 @@ function bindEvents() {
         });
         applySnapshot(payload);
         showToast(nextAuto ? '已开启新增自动直通待学队列' : '已关闭自动直通');
+      } catch (err) {
+        showToast(err?.message || '更新失败');
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-bili-toggle-autoporter]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        invalidateSnapshot();
+        const id = btn.getAttribute('data-bili-toggle-autoporter');
+        const nextAuto = btn.getAttribute('data-autoporter-next') === '1';
+        const { payload } = await callAppTool('pulse_ui_sources', {
+          action: 'update_bilibili',
+          id,
+          autoPorter: nextAuto,
+        });
+        applySnapshot(payload);
+        showToast(nextAuto ? '已开启新视频自动入队搬运工' : '已关闭自动搬运');
       } catch (err) {
         showToast(err?.message || '更新失败');
       }
