@@ -111,8 +111,8 @@ const TOOLS = [
         },
         filter: {
           type: 'string',
-          enum: ['all', 'unread', 'signals', 'pinned', 'archived'],
-          description: '可选消息筛选模式。',
+          enum: ['all', 'unread', 'signals', 'deals', 'pinned', 'archived'],
+          description: '可选消息筛选模式（all 为日常全部不含好物捡漏，signals 为常规情报，deals 为好物捡漏档位）。',
         },
         query: {
           type: 'string',
@@ -416,6 +416,8 @@ const TOOLS = [
         contentWidthPercent: { type: 'integer' },
         leftMarginPx: { type: 'integer' },
         rightMarginPx: { type: 'integer' },
+        privacyMode: { type: 'boolean' },
+        view: { type: 'string' },
       },
     },
     _meta: {
@@ -637,7 +639,7 @@ function resolvePresentedIds(dir, ids) {
   if (!ids.some(isMessageRef)) return ids;
   const wanted = new Set(ids.filter(isMessageRef));
   const matches = new Map();
-  for (const message of listMessages(dir, { includeArchived: true }).messages) {
+  for (const message of listMessages(dir, { includeArchived: true, includeDeals: true }).messages) {
     const ref = messageRef(message.id);
     if (!wanted.has(ref)) continue;
     if (matches.has(ref)) throw new PublicError('消息标识有歧义，原记录已保留。');
@@ -1092,6 +1094,7 @@ async function handleToolCall(name, args = {}) {
     if (args.contentWidthPercent !== undefined) uiPatch.contentWidthPercent = Number(args.contentWidthPercent);
     if (args.leftMarginPx !== undefined) uiPatch.leftMarginPx = Number(args.leftMarginPx);
     if (args.rightMarginPx !== undefined) uiPatch.rightMarginPx = Number(args.rightMarginPx);
+    if (args.privacyMode !== undefined) uiPatch.privacyMode = Boolean(args.privacyMode);
     if (Object.keys(uiPatch).length > 0) patch.ui = uiPatch;
 
     withStoreLock(dataDir, () => {
@@ -1146,7 +1149,7 @@ async function handleToolCall(name, args = {}) {
     const cleanIds = args.messageIds.map((id) => id.trim()).filter(Boolean);
     const resolvedIds = resolvePresentedIds(dataDir, cleanIds);
     const wanted = new Set(resolvedIds);
-    const allMessages = listMessages(dataDir, { includeArchived: true, limit: 2000 }).messages;
+    const allMessages = listMessages(dataDir, { includeArchived: true, includeDeals: true, limit: 2000 }).messages;
     const msgMap = new Map(allMessages.map((m) => [m.id, m]));
     const selected = allMessages.filter((m) => wanted.has(m.id));
     if (selected.length === 0) {

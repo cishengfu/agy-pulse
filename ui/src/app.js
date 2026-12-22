@@ -8,9 +8,23 @@ const FILTER_TABS = [
   { id: 'all', label: '全部' },
   { id: 'unread', label: '未读' },
   { id: 'signals', label: '仅情报' },
+  { id: 'deals', label: '好物捡漏' },
   { id: 'pinned', label: '置顶' },
   { id: 'archived', label: '已归档' },
 ];
+
+const DEAL_SOURCES = new Set(['xianyu-radar', 'deal-radar', 'deals']);
+const DEAL_CATEGORY_RE = /^(?:xianyu-|deal(?:$|[-_]))/i;
+
+function isDealMessage(msg) {
+  if (!msg || msg.kind !== 'signal') return false;
+  const source = typeof msg.source === 'string' ? msg.source.trim().toLowerCase() : '';
+  if (DEAL_SOURCES.has(source)) return true;
+  const channel = typeof msg.meta?.channel === 'string' ? msg.meta.channel.trim().toLowerCase() : '';
+  if (channel === 'deals') return true;
+  const category = typeof msg.meta?.category === 'string' ? msg.meta.category.trim() : '';
+  return Boolean(category && DEAL_CATEGORY_RE.test(category));
+}
 
 const state = {
   view: 'feed',
@@ -20,7 +34,7 @@ const state = {
   archiveMonths: [],
   archiveTotal: 0,
   messages: [],
-  counts: { total: 0, unread: 0, signals: 0, pinned: 0, archived: 0 },
+  counts: { total: 0, unread: 0, signals: 0, deals: 0, dealsUnread: 0, pinned: 0, archived: 0 },
   config: null,
   pollState: null,
   loading: true,
@@ -72,6 +86,8 @@ const state = {
   selectedIds: new Set(),
   preparingTransfer: false,
   transferModal: null,
+  privacyMode: false,
+  savingPrivacy: false,
   layout: {
     contentWidthPercent: 100,
     leftMarginPx: 0,
@@ -80,13 +96,14 @@ const state = {
 };
 
 let readEpoch = 0;
+let privacySaveEpoch = 0;
 
 function invalidateSnapshot() {
   readEpoch++;
   state.lastRevision = '';
 }
 
-const app = new App({ name: 'agy-pulse', version: '0.4.4' }, {});
+const app = new App({ name: 'agy-pulse', version: '0.4.5' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -206,6 +223,9 @@ function applySnapshot(payload, opts = {}) {
         rightMarginPx: rightPx,
       };
       state.layoutMode = pct < 100 && leftPx === 0 && rightPx === 0 ? 'center' : 'margins';
+      if (!state.savingPrivacy) {
+        state.privacyMode = Boolean(payload.config.ui.privacyMode);
+      }
       applyLayoutVars();
     }
     if (!state.settingsForm || opts.syncSettings) {
@@ -297,6 +317,7 @@ async function syncIfChanged(reason = 'poll') {
     state.sending ||
     state.testingChat ||
     state.preparingTransfer ||
+    state.savingPrivacy ||
     state.autoSyncInFlight
   ) {
     return;
@@ -402,6 +423,40 @@ async function saveLayoutPrefs() {
     }
   } catch (err) {
     showToast(err?.message || '保存版面宽度失败');
+  }
+}
+
+async function handleTogglePrivacy(nextValue) {
+  const next = typeof nextValue === 'boolean' ? nextValue : !state.privacyMode;
+  if (next === state.privacyMode) return;
+  const prev = state.privacyMode;
+  state.privacyMode = next;
+  if (next) state.expandedIds.clear();
+  const ticket = ++privacySaveEpoch;
+  state.savingPrivacy = true;
+  render();
+  showToast(next ? '已开启防偷窥：好物卡片已隐藏商品名' : '已关闭防偷窥：恢复明文显示');
+  try {
+    invalidateSnapshot();
+    const { payload } = await callAppTool('pulse_ui_config', {
+      view: state.view,
+      privacyMode: next,
+    });
+    if (ticket !== privacySaveEpoch) return;
+    if (payload?.config) {
+      state.config = payload.config;
+      state.privacyMode = Boolean(payload.config.ui?.privacyMode);
+      render();
+    }
+  } catch (err) {
+    if (ticket !== privacySaveEpoch) return;
+    state.privacyMode = prev;
+    render();
+    showToast(err?.message || '保存防偷窥开关失败');
+  } finally {
+    if (ticket === privacySaveEpoch) {
+      state.savingPrivacy = false;
+    }
   }
 }
 
@@ -675,6 +730,7 @@ async function handleCommitTransfer() {
 }
 
 function sourceBadgeLabel(msg) {
+  if (isDealMessage(msg)) return { label: '好物捡漏', shortLabel: '捡漏', cls: 'deal' };
   if (msg.source === 'github-release') return { label: 'GitHub Release', shortLabel: '新版', cls: '' };
   if (msg.source === 'github-issue') return { label: 'Issue 动态', shortLabel: '回复', cls: 'issue' };
   if (msg.source === 'rss') return { label: 'RSS 追更', shortLabel: 'RSS', cls: 'rss' };
@@ -686,7 +742,68 @@ function sourceBadgeLabel(msg) {
   return { label: msg.source || '动态', shortLabel: '动态', cls: '' };
 }
 
+function buildDealMaskedBrief(msg) {
+  const tierRaw = typeof msg.meta?.tier === 'string' ? msg.meta.tier.trim().toUpperCase() : '';
+  const tier = /^[SAB]$/.test(tierRaw) ? `${tierRaw} 级` : '';
+  const numPrice = Number(msg.meta?.price);
+  let priceText = numPrice > 0 ? `¥${numPrice}` : '';
+  if (!priceText) {
+    const match = String(msg.title || msg.meta?.brief || '').match(/¥\d+(?:\.\d+)?/);
+    if (match) priceText = match[0];
+  }
+  return `🔒 **发现 1 条${tier}好物捡漏${priceText ? ` · ${priceText}` : ''}** — 防偷窥已开启，点击展开查看详情`;
+}
+
+function cleanDealReason(rawText, body) {
+  let text = String(rawText || '').replace(/\s+/g, ' ').trim();
+  text = text.replace(/^¥\s*\d+(?:\.\d+)?\s*/, '');
+  const isPublicSource = /官方商店|公开情报|Steam|V2EX|值得买/i.test(String(body || ''));
+  const stripped = text.replace(/偏向个人卖家[；;｜|]?/g, '').trim();
+  if (isPublicSource || stripped) {
+    text = stripped;
+  }
+  return text.length > 48 ? `${text.slice(0, 47).trimEnd()}…` : text;
+}
+
+function buildDealVisibleBrief(msg) {
+  const rawTitle = String(msg.title || '').replace(/\s+/g, ' ').trim();
+  const pipeIdx = rawTitle.indexOf('｜');
+  const rawHeadline = pipeIdx >= 0 ? rawTitle.slice(pipeIdx + 1).trim() : rawTitle;
+  const headline = rawHeadline.length > 56 ? `${rawHeadline.slice(0, 55).trimEnd()}…` : rawHeadline;
+
+  const coreName = rawHeadline
+    .replace(/^¥\s*\d+(?:\.\d+)?\s*/, '')
+    .replace(/^(?:【[^】]*】|\[[^\]]*\])\s*/g, '')
+    .replace(/\s+/g, '');
+  const probe = coreName.slice(0, 8).toLowerCase();
+
+  const rawBrief = typeof msg.meta?.brief === 'string' ? msg.meta.brief.trim() : '';
+  const compactBrief = rawBrief.replace(/\s+/g, '').toLowerCase();
+  if (rawBrief && !rawBrief.startsWith('🔒') && (probe.length < 2 || compactBrief.includes(probe))) {
+    return rawBrief;
+  }
+
+  let reason = '';
+  if (rawBrief && !rawBrief.startsWith('🔒')) {
+    reason = cleanDealReason(rawBrief, msg.body);
+  } else {
+    const verdictLine = String(msg.body || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('判断：'));
+    if (verdictLine) {
+      reason = cleanDealReason(verdictLine.slice('判断：'.length), msg.body);
+    }
+  }
+
+  const icon = String(msg.meta?.tier || '').toUpperCase() === 'S' ? '🔥' : '🏷️';
+  return `${icon} **${headline || '好物捡漏'}**${reason ? ` — ${reason}` : ''}`;
+}
+
 function buildConversationalBrief(msg) {
+  if (isDealMessage(msg)) {
+    return state.privacyMode ? buildDealMaskedBrief(msg) : buildDealVisibleBrief(msg);
+  }
   if (msg.meta?.brief && typeof msg.meta.brief === 'string' && msg.meta.brief.trim()) {
     return msg.meta.brief.trim();
   }
@@ -851,6 +968,7 @@ function renderTopbar() {
       </div>
       <div class="topbar-right">
         <span class="poll-meta" title="${escapeHtml(state.pollState?.lastPollSummary || '')}">${escapeHtml(lastPoll)}</span>
+        <button class="btn btn-sm ${state.privacyMode ? 'btn-privacy-on' : ''}" id="btn-toggle-privacy" aria-pressed="${state.privacyMode ? 'true' : 'false'}" title="一键隐藏或恢复好物捡漏卡片中的商品名">${state.privacyMode ? '🙈 防偷窥中' : '👁️ 防偷窥'}</button>
         <button class="btn btn-sm ${state.layoutOpen || hasCustomLayout ? 'btn-active' : ''}" id="btn-toggle-layout" title="调节面板显示宽度与右侧留白">↔ 版面</button>
         <button class="btn btn-sm" id="btn-refresh-now" title="仅重新读取本地信箱最新消息（不联网巡检）" ${state.refreshing || state.polling ? 'disabled' : ''}>
           <span class="${state.refreshing ? 'spin' : ''}">⟳</span>
@@ -880,12 +998,25 @@ function renderFeedView() {
           .join('')}
       </select>`
     : '';
+  const showPrivacyBanner =
+    state.privacyMode &&
+    !isArchiveView &&
+    (state.filter === 'deals' || state.messages.some((m) => isDealMessage(m)));
   const filterBar = `
     <div class="toolbar">
       <div class="filter-pills">
         ${FILTER_TABS.map(
-          (t) =>
-            `<button class="pill ${!isArchiveView && state.filter === t.id ? 'active' : ''}" data-filter="${t.id}">${t.label}</button>`
+          (t) => {
+            const dealUnreadBadge =
+              t.id === 'deals' && (state.counts?.dealsUnread || 0) > 0
+                ? ` <span class="pill-badge">${state.counts.dealsUnread}</span>`
+                : '';
+            const pillTitle =
+              t.id === 'all'
+                ? ' title="日常情报与对话备忘（已屏蔽好物捡漏，请在「好物捡漏」标签查看）"'
+                : '';
+            return `<button class="pill ${!isArchiveView && state.filter === t.id ? 'active' : ''}" data-filter="${t.id}"${pillTitle}>${t.label}${dealUnreadBadge}</button>`;
+          }
         ).join('')}
       </div>
       <div class="toolbar-actions">
@@ -895,6 +1026,14 @@ function renderFeedView() {
         ${!isArchiveView && state.counts.unread > 0 ? '<button class="btn btn-sm" id="btn-mark-all-read">全部已读</button>' : ''}
       </div>
     </div>
+    ${
+      showPrivacyBanner
+        ? `<div class="privacy-banner">
+            <span>🙈 防偷窥模式已开启：好物捡漏折叠卡片已隐藏商品名（点击单条可临时展开）</span>
+            <button class="btn btn-sm" id="btn-disable-privacy">恢复明文</button>
+          </div>`
+        : ''
+    }
     ${
       isArchiveView
         ? `<div class="reply-banner" style="margin:6px 12px 0; border-radius:8px;">
@@ -909,19 +1048,36 @@ function renderFeedView() {
   if (state.loading) {
     timelineHtml = '<div class="empty-state"><div class="empty-title">正在读取哈基信使时间线…</div></div>';
   } else if (state.messages.length === 0) {
-    const ghUser = state.pollState?.githubUser;
-    timelineHtml = `
-      <div class="empty-state">
-        <div class="empty-title">当前视图还没有消息</div>
-        <div class="empty-desc">
-          ${ghUser ? `已识别 GitHub 账号 @${escapeHtml(ghUser)}。` : ''}点击上方「立即巡检」即可零 Token 抓取你的外部 Issue 动态和追踪仓库新版 Release；也可以先去追踪清单加几个常用开源项目。
+    if (state.filter === 'deals' && !isArchiveView) {
+      timelineHtml = `
+        <div class="empty-state">
+          <div class="empty-title">暂无好物捡漏消息</div>
+          <div class="empty-desc">
+            闲鱼侦探或其他好价雷达推送的新捡漏会自动收纳在这里，不和日常 GitHub / B 站 / 邮件情报混在一起。
+          </div>
+          <div class="empty-actions">
+            <button class="btn" id="btn-deals-show-all">查看全部消息</button>
+          </div>
         </div>
-        <div class="empty-actions">
-          <button class="btn btn-primary" id="btn-empty-poll" ${state.polling ? 'disabled' : ''}>立即执行首次巡检</button>
-          <button class="btn" data-nav="watchlist">管理追踪清单</button>
+      `;
+    } else {
+      const ghUser = state.pollState?.githubUser;
+      const dealCount = state.counts?.deals || 0;
+      const showDealHint = !isArchiveView && state.filter === 'all' && !state.query && dealCount > 0;
+      timelineHtml = `
+        <div class="empty-state">
+          <div class="empty-title">当前视图还没有消息</div>
+          <div class="empty-desc">
+            ${ghUser ? `已识别 GitHub 账号 @${escapeHtml(ghUser)}。` : ''}点击上方「立即巡检」即可零 Token 抓取你的外部 Issue 动态和追踪仓库新版 Release；也可以先去追踪清单加几个常用开源项目。${showDealHint ? `当前另有 ${dealCount} 条好物捡漏收纳在「好物捡漏」分类中。` : ''}
+          </div>
+          <div class="empty-actions">
+            <button class="btn btn-primary" id="btn-empty-poll" ${state.polling ? 'disabled' : ''}>立即执行首次巡检</button>
+            <button class="btn" data-nav="watchlist">管理追踪清单</button>
+            ${showDealHint ? `<button class="btn" id="btn-all-show-deals">查看好物捡漏（${dealCount}）</button>` : ''}
+          </div>
         </div>
-      </div>
-    `;
+      `;
+    }
   } else {
     timelineHtml = state.messages
       .map((m) => {
@@ -936,17 +1092,27 @@ function renderFeedView() {
           const isExpanded = state.expandedIds.has(m.id);
 
           if (!isExpanded) {
+            const isDeal = isDealMessage(m);
+            const isMaskedDeal = isDeal && state.privacyMode;
             const brief = buildConversationalBrief(m);
-            const subTag = m.meta?.repo || m.meta?.feedTitle || m.meta?.sourceName || m.meta?.repoName || m.meta?.from || '';
+            const subTag = isMaskedDeal ? '' : m.meta?.repo || m.meta?.feedTitle || m.meta?.sourceName || m.meta?.repoName || m.meta?.from || '';
             const subTagInBrief = subTag && brief.toLowerCase().includes(subTag.toLowerCase());
+            const dealTier = isDeal && !isMaskedDeal ? String(m.meta?.tier || '').toUpperCase() : '';
+            const dealTierBadge =
+              dealTier === 'S'
+                ? '<span class="badge badge-deal-s">S 级神漏</span>'
+                : dealTier === 'A'
+                  ? '<span class="badge badge-neutral">A 级好货</span>'
+                  : '';
             return `
               <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
-                <div class="signal-bubble ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}" data-toggle-expand="${escapeHtml(m.id)}">
+                <div class="signal-bubble ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''} ${isMaskedDeal ? 'is-masked' : ''}" data-toggle-expand="${escapeHtml(m.id)}">
                   <div class="bubble-top">
                     <div class="card-tags">
                       ${selectBox}
                       ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
                       <span class="source-chip ${badge.cls}">${escapeHtml(badge.shortLabel)}</span>
+                      ${dealTierBadge}
                       ${subTag && !subTagInBrief ? `<span class="badge badge-neutral">${escapeHtml(subTag)}</span>` : ''}
                       ${m.meta?.autoLearnBlocked ? '<span class="badge badge-warn">非主线已分流（未直塞）</span>' : m.meta?.inferredCategory === 'non-plugin' ? '<span class="badge badge-warn">非插件主线</span>' : ''}
                       ${m.pinned ? '<span class="badge badge-neutral">置顶</span>' : ''}
@@ -955,7 +1121,7 @@ function renderFeedView() {
                   </div>
                   <div class="bubble-brief">${formatLightMarkdown(brief)}</div>
                   <div class="bubble-foot">
-                    <span>${state.selectMode ? '点击选中或取消勾选' : '点击展开详细资料 ▾'}</span>
+                    <span>${state.selectMode ? '点击选中或取消勾选' : isMaskedDeal ? '防偷窥中 · 点击临时展开 ▾' : '点击展开详细资料 ▾'}</span>
                     ${!isArchiveView ? `<button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>` : '<span class="badge badge-neutral">冷归档</span>'}
                   </div>
                 </div>
@@ -1019,7 +1185,11 @@ function renderFeedView() {
 
         const isUser = m.role === 'user';
         const refMsg = m.replyToId ? msgMap.get(m.replyToId) : null;
-        const refTitle = refMsg ? refMsg.title || refMsg.body.slice(0, 32) : '';
+        const refTitle = refMsg
+          ? state.privacyMode && isDealMessage(refMsg)
+            ? '🔒 好物捡漏（防偷窥）'
+            : refMsg.title || refMsg.body.slice(0, 32)
+          : '';
         return `
           <div class="msg-row ${isUser ? 'is-right' : 'is-left'} ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
             <div class="chat-bubble ${isUser ? 'user' : 'assistant'}" ${state.selectMode ? `data-select-row="${escapeHtml(m.id)}"` : ''}>
@@ -1055,6 +1225,11 @@ function renderFeedView() {
     : '';
 
   const replyTarget = state.replyToId ? msgMap.get(state.replyToId) : null;
+  const replyTargetLabel = replyTarget
+    ? state.privacyMode && isDealMessage(replyTarget)
+      ? '🔒 好物捡漏（防偷窥）'
+      : replyTarget.title || replyTarget.body.slice(0, 48)
+    : '';
   const chatEnabled = state.config?.chat?.provider && state.config.chat.provider !== 'none' && state.config.chat.hasApiKey;
   const modeHint = chatEnabled
     ? `直聊已就绪：${state.config.chat.provider}${state.config.chat.model ? ` (${state.config.chat.model})` : ''}`
@@ -1068,7 +1243,7 @@ function renderFeedView() {
       ${
         replyTarget
           ? `<div class="reply-banner">
-              <span>正在引用：${escapeHtml(replyTarget.title || replyTarget.body.slice(0, 48))}</span>
+              <span>正在引用：${escapeHtml(replyTargetLabel)}</span>
               <button class="btn btn-sm btn-ghost" id="btn-clear-reply">✕</button>
             </div>`
           : ''
@@ -1392,6 +1567,10 @@ function renderSettingsView() {
         <h3 class="section-title">面板阅读宽度与右侧留白</h3>
         <p class="section-sub">自由调节居中阅读宽度或单独向右缩进，避让桌面/侧栏右下角挂件；设置将永久保存。</p>
         ${renderLayoutControls()}
+        <label class="checkbox-row" style="margin-top:4px;">
+          <input type="checkbox" id="set-privacy-mode" ${state.privacyMode ? 'checked' : ''} />
+          <span>开启好物捡漏防偷窥模式（折叠卡片隐藏具体商品名，与顶栏一键开关同步）</span>
+        </label>
       </section>
 
       <section class="panel-section">
@@ -1618,6 +1797,21 @@ function bindEvents() {
 
   document.getElementById('btn-refresh-now')?.addEventListener('click', () => refreshSnapshot({ manual: true }));
   document.getElementById('btn-poll-now')?.addEventListener('click', handlePollNow);
+  document.getElementById('btn-toggle-privacy')?.addEventListener('click', () => handleTogglePrivacy());
+  document.getElementById('btn-disable-privacy')?.addEventListener('click', () => handleTogglePrivacy(false));
+  document.getElementById('set-privacy-mode')?.addEventListener('change', (e) => handleTogglePrivacy(Boolean(e.target.checked)));
+  document.getElementById('btn-deals-show-all')?.addEventListener('click', async () => {
+    state.archiveMonth = '';
+    state.filter = 'all';
+    state.shouldScrollBottom = true;
+    await refreshSnapshot();
+  });
+  document.getElementById('btn-all-show-deals')?.addEventListener('click', async () => {
+    state.archiveMonth = '';
+    state.filter = 'deals';
+    state.shouldScrollBottom = true;
+    await refreshSnapshot();
+  });
   document.getElementById('btn-toggle-layout')?.addEventListener('click', () => {
     state.layoutOpen = !state.layoutOpen;
     render();

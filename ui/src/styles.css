@@ -13,6 +13,8 @@
   --accent-soft: rgba(37, 99, 235, 0.12);
   --porter-fg: #263f5c;
   --porter-bg: rgba(38, 63, 92, 0.13);
+  --deal-fg: #c2410c;
+  --deal-bg: rgba(234, 88, 12, 0.14);
   --ok: var(--color-text-success, #15803d);
   --ok-bg: rgba(21, 128, 61, 0.12);
   --warn: var(--color-text-warning, #b45309);
@@ -41,6 +43,8 @@
     --accent-soft: rgba(96, 165, 250, 0.16);
     --porter-fg: #8ab4e6;
     --porter-bg: rgba(138, 180, 230, 0.16);
+    --deal-fg: #fb923c;
+    --deal-bg: rgba(251, 146, 60, 0.16);
     --ok: var(--color-text-success, #4ade80);
     --ok-bg: rgba(74, 222, 128, 0.14);
     --warn: var(--color-text-warning, #fbbf24);
@@ -67,6 +71,8 @@
   --accent-soft: rgba(96, 165, 250, 0.16);
   --porter-fg: #8ab4e6;
   --porter-bg: rgba(138, 180, 230, 0.16);
+  --deal-fg: #fb923c;
+  --deal-bg: rgba(251, 146, 60, 0.16);
   --ok: var(--color-text-success, #4ade80);
   --ok-bg: rgba(74, 222, 128, 0.14);
   --warn: var(--color-text-warning, #fbbf24);
@@ -657,6 +663,56 @@ textarea {
 .source-chip.porter {
   background: var(--porter-bg);
   color: var(--porter-fg);
+}
+
+.source-chip.deal {
+  background: var(--deal-bg);
+  color: var(--deal-fg);
+}
+
+.badge-deal-s {
+  background: var(--deal-bg);
+  color: var(--deal-fg);
+}
+
+.pill-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--deal-bg);
+  color: var(--deal-fg);
+}
+
+.btn-privacy-on {
+  background: var(--deal-bg);
+  border-color: var(--deal-fg);
+  color: var(--deal-fg);
+}
+
+.privacy-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 12px 0;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  background: var(--deal-bg);
+  color: var(--deal-fg);
+  border: 1px solid var(--deal-bg);
+  flex-wrap: wrap;
+}
+
+.signal-bubble.is-masked {
+  border-style: dashed;
 }
 
 .unread-dot {

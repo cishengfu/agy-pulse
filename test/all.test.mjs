@@ -45,11 +45,11 @@ test('1. 存储初始化、UTF-8 BOM 容错、dedupeKey 防重复与已读置顶
     fs.writeFileSync(path.join(dir, 'config.json'), '\uFEFF' + rawCfg, 'utf8');
     const cfg = readConfig(dir);
     assert.equal(cfg.pollIntervalMinutes, 60);
-    assert.deepEqual(cfg.ui, { contentWidthPercent: 100, leftMarginPx: 0, rightMarginPx: 0 });
+    assert.deepEqual(cfg.ui, { contentWidthPercent: 100, leftMarginPx: 0, rightMarginPx: 0, privacyMode: false });
     const clampedCfg = saveConfig(dir, { ui: { contentWidthPercent: 20, leftMarginPx: -10, rightMarginPx: 999 } });
-    assert.deepEqual(clampedCfg.ui, { contentWidthPercent: 55, leftMarginPx: 0, rightMarginPx: 280 });
+    assert.deepEqual(clampedCfg.ui, { contentWidthPercent: 55, leftMarginPx: 0, rightMarginPx: 280, privacyMode: false });
     const clampedLeftCfg = saveConfig(dir, { ui: { leftMarginPx: 500 } });
-    assert.deepEqual(clampedLeftCfg.ui, { contentWidthPercent: 55, leftMarginPx: 280, rightMarginPx: 280 });
+    assert.deepEqual(clampedLeftCfg.ui, { contentWidthPercent: 55, leftMarginPx: 280, rightMarginPx: 280, privacyMode: false });
 
     const first = appendMessage(dir, {
       dedupeKey: 'gh:release:foo/bar:v1.0.0',
@@ -473,7 +473,7 @@ test('8. MCP Server 异步 stdio 往返测试（含工具、面板资源与密�
     const cfgSnap = cfgSave.result.structuredContent;
     assert.equal(cfgSnap.config.chat.hasApiKey, true);
     assert.equal(cfgSnap.config.chat.apiKeyHint, '****9988');
-    assert.deepEqual(cfgSnap.config.ui, { contentWidthPercent: 80, leftMarginPx: 48, rightMarginPx: 175 });
+    assert.deepEqual(cfgSnap.config.ui, { contentWidthPercent: 80, leftMarginPx: 48, rightMarginPx: 175, privacyMode: false });
     assert.equal(cfgSnap.view, 'feed');
     assert.equal(JSON.stringify(cfgSave).includes('sk-super-secret-9988'), false);
 
