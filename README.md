@@ -3,7 +3,7 @@
   <h1>哈基信使 · AGY Pulse</h1>
   <p>Antigravity 六号位家族插件：零 Token 主动情报巡检、永久侧边栏消息流与双模对话</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.4.5-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.4.6-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/collector-zero%20token-purple?style=flat-square" alt="zero-token" />
@@ -21,7 +21,7 @@
   - **RSS / Atom 长尾兴趣雷达（`rss`）**：零依赖原生解析 RSS 2.0 / Atom 1.0，支持可选关键词过滤（仅命中关键词才推送）、SSRF 内网/重定向拦截、1 MiB 体积限制与首次订阅 3 条基线防刷屏。
   - **本机工作区 Git 与到期复查哨兵（`local`）**：纯只读 `git` 检测指定仓库「领先远端未推送」与「超时未提交脏工作区」（默认持续 ≥ 12 小时才报，防写代码途中刷屏），并支持 `YYYY-MM-DD` 到期复查日期提醒。
   - **Gmail 受控入箱（`gmail` / `pulse_ingest`）**：不在本机保存邮箱密码或裸连 IMAP；由主会话或 `/schedule` 调官方 `gmail` 插件只读筛选重要安全/账单/GitHub 邮件后安全投递入箱（严格过滤非 `mail.google.com` 链接并按 `messageId` 去重）。
-  - **B 站收藏夹、合集与视频列表零 Cookie 雷达（`bilibili`）**：免登录 Cookie 跟踪关注 UP 主与公开收藏夹/合集/旧版视频列表（`series`）新视频（支持仅关注新增动态），识别教程类视频后可一键「送去学习」入队 `agy-engineer`，并与工程队列跨状态强去重；支持白名单 `autoPorter` 自动入队与气泡一键「交给搬运工」联动 `agy-porter`（同时兼容展示搬运工聚合入库回执）；支持 `nonPluginPolicy` 非插件源策略路由，外链自动脱敏防凭据泄露。
+  - **B 站收藏夹、合集与视频列表零 Cookie 雷达（`bilibili`）**：免登录 Cookie 跟踪关注 UP 主与公开收藏夹/合集/旧版视频列表（`series`）新视频（`season` 大合集默认携带 `sort_reverse=true` 拉取最新期并兼容原生倒序合集自动回查，且防手动调序误退回老期）；识别教程类视频后可一键「送去学习」入队 `agy-engineer`，并与工程队列跨状态强去重；支持白名单 `autoPorter` 自动入队与气泡一键「交给搬运工」联动 `agy-porter`（同时兼容展示搬运工聚合入库回执）；支持 `nonPluginPolicy` 非插件源策略路由，外链自动脱敏防凭据泄露。
   - **进程内静默定时 + 手动单次脚本**：MCP Server 默认每 60 分钟后台零 Token 静默巡检一次；也可随时点击面板「立即巡检」或运行 `npm run poll`。
 - **dot 风格永久侧边栏消息流（双模对话 + 版面自由避让）**
   - 默认以 **dot 式口语短气泡**推送播报，点击气泡原地同宽展开完整正文、来源注记与全套操作栏；

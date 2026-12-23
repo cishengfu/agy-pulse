@@ -69,7 +69,7 @@ const PKG_VERSION = (() => {
       // 安装态仅携带 plugin.json，继续尝试兜底清单
     }
   }
-  return '0.1.0';
+  return '0.4.6';
 })();
 
 const SERVER_INFO = {

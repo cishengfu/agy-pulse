@@ -533,3 +533,215 @@ test('5. MCP Server 端到端验证 pulse_sources (series/autoPorter)、pulse_ui
   assert.ok(watchHtml.includes('列表&lt;XSS&gt;'));
   assert.ok(!watchHtml.includes('列表<XSS>'));
 });
+
+test('6. B 站 season 合集默认携带 sort_reverse=true，并在原生倒序大合集下自动回查 sort_reverse=false', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-season-sort-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  saveConfig(dir, { github: { enabled: false } });
+  const addedAsc = addBilibiliSource(dir, {
+    target: 'https://space.bilibili.com/7349/lists/4800416?type=season',
+    title: '正序大合集',
+  });
+
+  // 场景 A：正序大合集（total > maxItems，sort_reverse=true 返回最新在前，pubdate 递减）仅发 1 次请求
+  const ascUrls = [];
+  let ascRound = 1;
+  const ascFetch = async (url) => {
+    ascUrls.push(url);
+    assert.match(url, /seasons_archives_list/);
+    assert.match(url, /sort_reverse=true/);
+    const archives =
+      ascRound === 1
+        ? [
+            { bvid: 'BV1AscEp030', title: '第30期', duration: 600, pubdate: 1796568834 },
+            { bvid: 'BV1AscEp029', title: '第29期', duration: 600, pubdate: 1795955162 },
+          ]
+        : [
+            { bvid: 'BV1AscEp031', title: '第31期', duration: 600, pubdate: 1797157888 },
+            { bvid: 'BV1AscEp030', title: '第30期', duration: 600, pubdate: 1796568834 },
+          ];
+    return new Response(
+      JSON.stringify({
+        code: 0,
+        message: '0',
+        data: {
+          meta: { name: '正序大合集', ptime: ascRound === 1 ? 1796568834 : 1797157888, total: 82 },
+          page: { page_num: 1, page_size: 10, total: 82 },
+          archives,
+        },
+      }),
+      { status: 200 }
+    );
+  };
+
+  const a1 = await collectBilibiliSignals({
+    config: readConfig(dir),
+    state: {},
+    fetchImpl: ascFetch,
+    now: new Date('2026-12-23T12:00:00Z'),
+  });
+  assert.equal(a1.signals.length, 0);
+  assert.equal(ascUrls.length, 1);
+
+  ascRound = 2;
+  const a2 = await collectBilibiliSignals({
+    config: readConfig(dir),
+    state: a1.statePatch,
+    fetchImpl: ascFetch,
+    now: new Date('2026-12-23T12:15:00Z'),
+  });
+  assert.equal(a2.signals.length, 1);
+  assert.equal(a2.signals[0].meta.bvid, 'BV1AscEp031');
+  assert.equal(ascUrls.length, 2);
+
+  // 场景 B：原生倒序大合集（sort_reverse=true 反而返回从旧到新且早于 meta.ptime）自动回查 sort_reverse=false
+  const revDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-season-rev-'));
+  t.after(() => fs.rmSync(revDir, { recursive: true, force: true }));
+  saveConfig(revDir, { github: { enabled: false } });
+  addBilibiliSource(revDir, {
+    target: 'https://space.bilibili.com/9999/lists/8888?type=season',
+    title: '原生倒序合集',
+  });
+
+  const revUrls = [];
+  let revRound = 1;
+  const revFetch = async (url) => {
+    revUrls.push(url);
+    const u = new URL(url);
+    const rev = u.searchParams.get('sort_reverse');
+    const latestPtime = revRound === 1 ? 1796568834 : 1797157888;
+    if (rev === 'true') {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: '0',
+          data: {
+            meta: { name: '原生倒序合集', ptime: latestPtime, total: 50 },
+            page: { page_num: 1, page_size: 10, total: 50 },
+            archives: [
+              { bvid: 'BV1OldEp001', title: '第01期', duration: 300, pubdate: 1700000000 },
+              { bvid: 'BV1OldEp002', title: '第02期', duration: 300, pubdate: 1700600000 },
+            ],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    assert.equal(rev, 'false');
+    const archives =
+      revRound === 1
+        ? [
+            { bvid: 'BV1RevEp050', title: '最新50期', duration: 500, pubdate: 1796568834 },
+            { bvid: 'BV1RevEp049', title: '第49期', duration: 500, pubdate: 1795955162 },
+          ]
+        : [
+            { bvid: 'BV1RevEp051', title: '最新51期', duration: 500, pubdate: 1797157888 },
+            { bvid: 'BV1RevEp050', title: '最新50期', duration: 500, pubdate: 1796568834 },
+          ];
+    return new Response(
+      JSON.stringify({
+        code: 0,
+        message: '0',
+        data: {
+          meta: { name: '原生倒序合集', ptime: latestPtime, total: 51 },
+          page: { page_num: 1, page_size: 10, total: 51 },
+          archives,
+        },
+      }),
+      { status: 200 }
+    );
+  };
+
+  const b1 = await collectBilibiliSignals({
+    config: readConfig(revDir),
+    state: {},
+    fetchImpl: revFetch,
+    now: new Date('2026-12-23T12:00:00Z'),
+  });
+  assert.equal(b1.signals.length, 0);
+  assert.equal(revUrls.length, 2);
+  assert.match(revUrls[0], /sort_reverse=true/);
+  assert.match(revUrls[1], /sort_reverse=false/);
+
+  revRound = 2;
+  const b2 = await collectBilibiliSignals({
+    config: readConfig(revDir),
+    state: b1.statePatch,
+    fetchImpl: revFetch,
+    now: new Date('2026-12-23T12:15:00Z'),
+  });
+  assert.equal(b2.signals.length, 1);
+  assert.equal(b2.signals[0].meta.bvid, 'BV1RevEp051');
+  assert.equal(revUrls.length, 4);
+
+  // 场景 C：手动微调顺序的正序大合集（sort_reverse=true 最新页略非单调），回查 sort_reverse=false 仅返回更老视频时绝不误退回老期
+  const reorderedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-season-reorder-'));
+  t.after(() => fs.rmSync(reorderedDir, { recursive: true, force: true }));
+  saveConfig(reorderedDir, { github: { enabled: false } });
+  addBilibiliSource(reorderedDir, {
+    target: 'https://space.bilibili.com/7777/lists/6666?type=season',
+    title: '微调顺序大合集',
+  });
+  let reorderedRound = 1;
+  const reorderedFetch = async (url) => {
+    const rev = new URL(url).searchParams.get('sort_reverse');
+    if (rev === 'true') {
+      const archives =
+        reorderedRound === 1
+          ? [
+              { bvid: 'BV1OrdEp079', title: '第79期(置顶微调)', duration: 400, pubdate: 1796000000 },
+              { bvid: 'BV1OrdEp080', title: '第80期(最新)', duration: 400, pubdate: 1796568834 },
+            ]
+          : [
+              { bvid: 'BV1OrdEp079', title: '第79期(置顶微调)', duration: 400, pubdate: 1796000000 },
+              { bvid: 'BV1OrdEp081', title: '第81期(新更)', duration: 400, pubdate: 1797157888 },
+            ];
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: '0',
+          data: {
+            meta: { name: '微调顺序大合集', ptime: reorderedRound === 1 ? 1796568834 : 1797157888, total: 81 },
+            page: { page_num: 1, page_size: 10, total: 81 },
+            archives,
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        code: 0,
+        message: '0',
+        data: {
+          meta: { name: '微调顺序大合集', ptime: 1797157888, total: 81 },
+          page: { page_num: 1, page_size: 10, total: 81 },
+          archives: [
+            { bvid: 'BV1OldEp001', title: '第01期(老视频)', duration: 300, pubdate: 1700000000 },
+            { bvid: 'BV1OldEp002', title: '第02期(老视频)', duration: 300, pubdate: 1700600000 },
+          ],
+        },
+      }),
+      { status: 200 }
+    );
+  };
+  const c1 = await collectBilibiliSignals({
+    config: readConfig(reorderedDir),
+    state: {},
+    fetchImpl: reorderedFetch,
+    now: new Date('2026-12-23T12:00:00Z'),
+  });
+  assert.equal(c1.signals.length, 0);
+  reorderedRound = 2;
+  const c2 = await collectBilibiliSignals({
+    config: readConfig(reorderedDir),
+    state: c1.statePatch,
+    fetchImpl: reorderedFetch,
+    now: new Date('2026-12-23T12:15:00Z'),
+  });
+  assert.equal(c2.signals.length, 1);
+  assert.equal(c2.signals[0].meta.bvid, 'BV1OrdEp081');
+
+  assert.ok(addedAsc.item.id);
+});
