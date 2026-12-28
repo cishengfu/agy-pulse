@@ -16,6 +16,7 @@ import {
   organizeTransferWithAi,
   sendMessageToEngineer,
   sendMessageToPorter,
+  upgradeBilibiliSeries,
 } from '../lib/transfer.mjs';
 import {
   addBilibiliSource,
@@ -24,6 +25,7 @@ import {
   addRssFeed,
   addWatchItem,
   deleteMessage,
+  dismissBilibiliSeriesCandidate,
   ensureStore,
   getDataDir,
   getPublicConfig,
@@ -69,7 +71,7 @@ const PKG_VERSION = (() => {
       // 安装态仅携带 plugin.json，继续尝试兜底清单
     }
   }
-  return '0.4.6';
+  return '0.5.0';
 })();
 
 const SERVER_INFO = {
@@ -188,6 +190,9 @@ const TOOLS = [
             'add_bilibili',
             'update_bilibili',
             'remove_bilibili',
+            'upgrade_series',
+            'promote_candidate',
+            'dismiss_candidate',
             'toggle',
           ],
           description: '操作类型，默认 list。',
@@ -205,8 +210,20 @@ const TOOLS = [
           enum: ['skip_auto', 'tag_only', 'allow'],
           description: 'B 站源非插件主线分流策略：skip_auto（默认不直塞）/ tag_only（入队打标）/ allow（放行）。',
         },
-        autoPorter: { type: 'boolean', description: 'B 站源新增视频是否自动派单至哈基搬运工队列（add_bilibili / update_bilibili）。' },
+        autoPorter: { type: 'boolean', description: 'B 站源新增视频是否自动派单至哈基搬运工队列（add_bilibili / update_bilibili / upgrade_series）。' },
         porterTargetSubdir: { type: 'string', description: '自动派单给搬运工时的可选落盘相对子目录（禁止 .. 或绝对路径）。' },
+        triageMode: {
+          type: 'string',
+          enum: ['off', 'three_way'],
+          description: 'B 站收藏夹自动三路分拣模式：off（默认关闭）/ three_way（方案 1A 稳妥半自动提级）。',
+        },
+        singleSubdir: { type: 'string', description: '三路分拣单期精华默认落盘子目录（默认 B站 - 我的收藏夹）。' },
+        seriesRootSubdir: { type: 'string', description: '三路分拣连载合集根子目录（默认 B站 - up主合集）。' },
+        noteIndexFile: { type: 'string', description: '三路分拣仅留文字索引账本文件名（默认 triage-notes.jsonl）。' },
+        seasonId: { type: 'string', description: '合集提级候选 seasonId（upgrade_series / promote_candidate / dismiss_candidate）。' },
+        messageId: { type: 'string', description: '合集提级提示消息 ID（upgrade_series / promote_candidate / dismiss_candidate）。' },
+        targetSubdir: { type: 'string', description: '升级合集追更源时的可选自定义落盘相对子目录。' },
+        backfillHistory: { type: 'boolean', description: '升级合集追更源时是否同时向搬运工派发历史全集回补单（默认 false 仅从当前静默追新）。' },
         keywords: {
           type: 'array',
           items: { type: 'string' },
@@ -368,6 +385,9 @@ const TOOLS = [
             'add_bilibili',
             'update_bilibili',
             'remove_bilibili',
+            'upgrade_series',
+            'promote_candidate',
+            'dismiss_candidate',
             'toggle',
           ],
         },
@@ -382,6 +402,14 @@ const TOOLS = [
         nonPluginPolicy: { type: 'string', enum: ['skip_auto', 'tag_only', 'allow'] },
         autoPorter: { type: 'boolean' },
         porterTargetSubdir: { type: 'string' },
+        triageMode: { type: 'string', enum: ['off', 'three_way'] },
+        singleSubdir: { type: 'string' },
+        seriesRootSubdir: { type: 'string' },
+        noteIndexFile: { type: 'string' },
+        seasonId: { type: 'string' },
+        messageId: { type: 'string' },
+        targetSubdir: { type: 'string' },
+        backfillHistory: { type: 'boolean' },
         keywords: { type: 'array', items: { type: 'string' } },
         path: { type: 'string' },
         name: { type: 'string' },
@@ -726,7 +754,7 @@ function buildUiSnapshot(dataDir, opts = {}) {
   const lastPollError = rawState.lastPollError ?
     (categories.find((msg) => rawState.lastPollError.endsWith(msg)) || '上次巡检有异常，可重新巡检查看。') : '';
   const summaryRe =
-    /^巡检 (?:\d+ 个数据源|(?:\d+ 个仓库、\d+ 条 Issue|\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源)(?:、(?:\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源))*?)，(?:新增 \d+ 条动态(?:，自动送入工程师待学队列 \d+ 条)?(?:，分流非主线 \d+ 条)?(?:，自动入队搬运工 \d+ 条)?|暂无新动态)。$/u;
+    /^巡检 (?:\d+ 个数据源|(?:\d+ 个仓库、\d+ 条 Issue|\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源)(?:、(?:\d+ 个 RSS 源|\d+ 个本地仓库、\d+ 条复查提醒|\d+ 个 B 站公开源))*?)，(?:新增 \d+ 条动态(?:，自动送入工程师待学队列 \d+ 条)?(?:，分流非主线 \d+ 条)?(?:，自动入队搬运工 \d+ 条)?(?:，仅留文字索引 \d+ 条)?(?:，发现合集待提级 \d+ 条)?(?:，已监控合集跳过 \d+ 条)?|暂无新动态)。$/u;
   const lastPollSummary = summaryRe.test(rawState.lastPollSummary)
     ? rawState.lastPollSummary : lastPollError;
   return {
@@ -747,6 +775,7 @@ function buildUiSnapshot(dataDir, opts = {}) {
       lastPollError,
       lastPollSummary,
       repoLatestRelease: rawState.repoLatestRelease,
+      bilibiliUpgradeCandidates: rawState.bilibiliUpgradeCandidates || {},
     },
   };
 }
@@ -944,6 +973,10 @@ async function handleToolCall(name, args = {}) {
         ...(typeof args.nonPluginPolicy === 'string' ? { nonPluginPolicy: args.nonPluginPolicy } : {}),
         ...(typeof args.autoPorter === 'boolean' ? { autoPorter: args.autoPorter } : {}),
         ...(typeof args.porterTargetSubdir === 'string' ? { porterTargetSubdir: args.porterTargetSubdir } : {}),
+        ...(typeof args.triageMode === 'string' ? { triageMode: args.triageMode } : {}),
+        ...(typeof args.singleSubdir === 'string' ? { singleSubdir: args.singleSubdir } : {}),
+        ...(typeof args.seriesRootSubdir === 'string' ? { seriesRootSubdir: args.seriesRootSubdir } : {}),
+        ...(typeof args.noteIndexFile === 'string' ? { noteIndexFile: args.noteIndexFile } : {}),
       });
     } else if (action === 'update_bilibili') {
       actionInfo = updateBilibiliSource(dataDir, args.id || args.target || '', {
@@ -952,12 +985,39 @@ async function handleToolCall(name, args = {}) {
         ...(typeof args.nonPluginPolicy === 'string' ? { nonPluginPolicy: args.nonPluginPolicy } : {}),
         ...(typeof args.autoPorter === 'boolean' ? { autoPorter: args.autoPorter } : {}),
         ...(typeof args.porterTargetSubdir === 'string' ? { porterTargetSubdir: args.porterTargetSubdir } : {}),
+        ...(typeof args.triageMode === 'string' ? { triageMode: args.triageMode } : {}),
+        ...(typeof args.singleSubdir === 'string' ? { singleSubdir: args.singleSubdir } : {}),
+        ...(typeof args.seriesRootSubdir === 'string' ? { seriesRootSubdir: args.seriesRootSubdir } : {}),
+        ...(typeof args.noteIndexFile === 'string' ? { noteIndexFile: args.noteIndexFile } : {}),
         ...(typeof args.title === 'string' ? { title: args.title } : {}),
         ...(typeof args.note === 'string' ? { note: args.note } : {}),
         ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
       });
     } else if (action === 'remove_bilibili') {
       actionInfo = removeBilibiliSource(dataDir, args.id || args.target || '');
+    } else if (action === 'upgrade_series' || action === 'promote_candidate') {
+      const resolvedMsgId =
+        typeof args.messageId === 'string' && args.messageId.trim()
+          ? resolvePresentedIds(dataDir, [args.messageId.trim()])[0]
+          : '';
+      actionInfo = upgradeBilibiliSeries(dataDir, {
+        seasonId: typeof args.seasonId === 'string' ? args.seasonId.trim() : '',
+        messageId: resolvedMsgId,
+        targetSubdir: typeof args.targetSubdir === 'string' ? args.targetSubdir : '',
+        title: typeof args.title === 'string' ? args.title : '',
+        note: typeof args.note === 'string' ? args.note : '',
+        autoPorter: typeof args.autoPorter === 'boolean' ? args.autoPorter : true,
+        backfillHistory: args.backfillHistory === true,
+      });
+    } else if (action === 'dismiss_candidate') {
+      const resolvedMsgId =
+        typeof args.messageId === 'string' && args.messageId.trim()
+          ? resolvePresentedIds(dataDir, [args.messageId.trim()])[0]
+          : '';
+      actionInfo = dismissBilibiliSeriesCandidate(dataDir, {
+        seasonId: typeof args.seasonId === 'string' ? args.seasonId.trim() : '',
+        messageId: resolvedMsgId,
+      });
     } else if (action === 'toggle') {
       if (!args.collector || typeof args.enabled !== 'boolean') {
         throw new PublicError('切换采集器开关需同时提供 collector 与 enabled。');
@@ -971,9 +1031,33 @@ async function handleToolCall(name, args = {}) {
     }
 
     if (name === 'pulse_ui_sources') {
-      const snap = buildUiSnapshot(dataDir, { view: 'watchlist' });
+      const snapView = ['upgrade_series', 'promote_candidate', 'dismiss_candidate'].includes(action)
+        ? 'feed'
+        : 'watchlist';
+      const snap = buildUiSnapshot(dataDir, { view: snapView });
       const payload = { ...snap, actionInfo };
       return appResult(JSON.stringify(payload), payload);
+    }
+
+    if (action === 'upgrade_series' || action === 'promote_candidate') {
+      const src = actionInfo?.source;
+      const bf = actionInfo?.backfill;
+      const bfText = actionInfo?.backfillHistory
+        ? bf?.dispatched
+          ? `；已向搬运工派发历史全集回补单（${bf.id}）`
+          : bf?.duplicate
+            ? '；搬运工收件箱已有同合集回补单'
+            : `；${bf?.reason || '未派发历史回补'}`
+        : '（仅从当前静默追新）';
+      return textResult(
+        actionInfo?.alreadyExists
+          ? `合集追更源「${src?.title || src?.targetId}」已在监控列表中（${src?.id}），未重复建源${bfText}。`
+          : `已一键升级为正式 B 站合集自动追更源「${src?.title || src?.targetId}」（${src?.id}，目录：${src?.porterTargetSubdir || '默认'}）${bfText}。`
+      );
+    }
+
+    if (action === 'dismiss_candidate') {
+      return textResult(`已忽略合集提级候选《${actionInfo?.candidate?.seasonTitle || actionInfo?.candidate?.seasonId}》，后续同合集新收藏将不再重复推送提级提醒。`);
     }
 
     const cfg = readConfig(dataDir);
@@ -992,7 +1076,7 @@ async function handleToolCall(name, args = {}) {
         `- B 站公开雷达（零 Cookie）：${bili.enabled ? '开启' : '关闭'}（${bili.sources.length} 个公开源）`,
         ...bili.sources.map(
           (s) =>
-            `  • [${s.id}] (${s.kind === 'season' ? '合集' : s.kind === 'series' ? '视频列表' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}${s.autoLearn ? `｜自动送学:开启${s.defaultCategory ? `(${s.defaultCategory})` : ''}｜非主线:${s.nonPluginPolicy || 'skip_auto'}` : ''}${s.autoPorter ? `｜自动搬运:开启${s.porterTargetSubdir ? `(${s.porterTargetSubdir})` : ''}` : ''}`
+            `  • [${s.id}] (${s.kind === 'season' ? '合集' : s.kind === 'series' ? '视频列表' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}${s.triageMode === 'three_way' ? '｜三路分拣:开启' : ''}${s.autoLearn ? `｜自动送学:开启${s.defaultCategory ? `(${s.defaultCategory})` : ''}｜非主线:${s.nonPluginPolicy || 'skip_auto'}` : ''}${s.autoPorter ? `｜自动搬运:开启${s.porterTargetSubdir ? `(${s.porterTargetSubdir})` : ''}` : ''}`
         ),
         `- Gmail 受控入箱：${cfg.collectors.gmail.enabled !== false ? '开启' : '关闭'}（通过 pulse_ingest 接收官方 gmail 插件投递）`,
       ];

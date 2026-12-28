@@ -103,7 +103,7 @@ function invalidateSnapshot() {
   state.lastRevision = '';
 }
 
-const app = new App({ name: 'agy-pulse', version: '0.4.6' }, {});
+const app = new App({ name: 'agy-pulse', version: '0.5.0' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -742,6 +742,22 @@ function sourceBadgeLabel(msg) {
   return { label: msg.source || '动态', shortLabel: '动态', cls: '' };
 }
 
+function triageRouteBadge(msg) {
+  const r = msg.meta?.triageRoute;
+  if (!r) return '';
+  if (r === 'note_only') return '<span class="badge badge-neutral">仅留索引</span>';
+  if (r === 'already_tracked_series') return '<span class="badge badge-ok">合集已监控</span>';
+  if (r === 'single_download') return '<span class="badge badge-ok">单期收藏</span>';
+  if (r === 'series_upgrade') {
+    const sid = msg.meta?.upgradeCandidate?.seasonId || '';
+    const st = sid ? state.pollState?.bilibiliUpgradeCandidates?.[sid]?.status : '';
+    if (st === 'promoted') return '<span class="badge badge-ok">已升合集追更</span>';
+    const ep = Number(msg.meta?.upgradeCandidate?.epCount) || 0;
+    return `<span class="badge badge-series">合集提级${ep ? ` · ${ep}期` : ''}</span>`;
+  }
+  return '';
+}
+
 function buildDealMaskedBrief(msg) {
   const tierRaw = typeof msg.meta?.tier === 'string' ? msg.meta.tier.trim().toUpperCase() : '';
   const tier = /^[SAB]$/.test(tierRaw) ? `${tierRaw} 级` : '';
@@ -1113,6 +1129,7 @@ function renderFeedView() {
                       ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
                       <span class="source-chip ${badge.cls}">${escapeHtml(badge.shortLabel)}</span>
                       ${dealTierBadge}
+                      ${triageRouteBadge(m)}
                       ${subTag && !subTagInBrief ? `<span class="badge badge-neutral">${escapeHtml(subTag)}</span>` : ''}
                       ${m.meta?.autoLearnBlocked ? '<span class="badge badge-warn">非主线已分流（未直塞）</span>' : m.meta?.inferredCategory === 'non-plugin' ? '<span class="badge badge-warn">非插件主线</span>' : ''}
                       ${m.pinned ? '<span class="badge badge-neutral">置顶</span>' : ''}
@@ -1144,6 +1161,11 @@ function renderFeedView() {
             !isArchiveView &&
             m.source !== 'porter' &&
             (m.source === 'bilibili' || /bilibili\.com|b23\.tv|\bBV1[0-9A-Za-z]{9}\b/i.test(`${m.url || ''}\n${m.body || ''}`));
+          const upSid = m.meta?.triageRoute === 'series_upgrade' ? m.meta?.upgradeCandidate?.seasonId || '' : '';
+          const canUpgradeSeries =
+            !isArchiveView &&
+            Boolean(upSid) &&
+            state.pollState?.bilibiliUpgradeCandidates?.[upSid]?.status !== 'promoted';
           return `
             <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
               <div class="signal-card is-expanded ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}">
@@ -1152,6 +1174,7 @@ function renderFeedView() {
                     ${selectBox}
                     ${isUnread ? '<span class="unread-dot" title="未读"></span>' : ''}
                     <span class="source-chip ${badge.cls}">${escapeHtml(badge.label)}</span>
+                    ${triageRouteBadge(m)}
                     ${detailTag ? `<span class="badge badge-neutral">${escapeHtml(detailTag)}</span>` : ''}
                     ${m.meta?.autoLearnBlocked ? '<span class="badge badge-warn">非主线已分流（未直塞）</span>' : m.meta?.inferredCategory === 'non-plugin' ? '<span class="badge badge-warn">非插件主线</span>' : ''}
                     ${m.pinned ? '<span class="badge badge-neutral">置顶</span>' : ''}
@@ -1165,6 +1188,7 @@ function renderFeedView() {
                 <div class="card-body">${formatLightMarkdown(m.body)}</div>
                 <div class="card-actions">
                   ${link ? `<button class="btn btn-sm" data-open-url="${escapeHtml(link)}">打开链接 ↗</button>` : ''}
+                  ${canUpgradeSeries ? `<button class="btn btn-sm btn-primary" data-upgrade-series="${escapeHtml(m.id)}" data-season-id="${escapeHtml(upSid)}">升级合集追更</button>` : ''}
                   ${!isArchiveView ? `<button class="btn btn-sm" data-reply-id="${escapeHtml(m.id)}">引用回复</button>` : ''}
                   ${!isArchiveView ? `<button class="btn btn-sm" data-transfer-id="${escapeHtml(m.id)}">转存</button>` : ''}
                   ${!isArchiveView ? `<button class="btn btn-sm" data-send-engineer="${escapeHtml(m.id)}" ${isSendingEng ? 'disabled' : ''}>${isSendingEng ? '入队中…' : '送去学习'}</button>` : ''}
@@ -1509,10 +1533,15 @@ function renderWatchlistView() {
                     (s) => `
                       <div class="watch-item">
                         <div>
-                          <div class="watch-repo">${escapeHtml(s.title || s.targetId)} <span class="badge badge-neutral">${s.kind === 'season' ? '合集' : s.kind === 'series' ? '视频列表' : '收藏夹'}</span>${s.autoLearn ? ` <span class="badge badge-ok">自动直通学习${s.defaultCategory ? ` · ${escapeHtml(s.defaultCategory)}` : ''}</span>` : ''}${s.autoPorter ? ` <span class="badge badge-ok">自动搬运${s.porterTargetSubdir ? ` · ${escapeHtml(s.porterTargetSubdir)}` : ''}</span>` : ''}</div>
+                          <div class="watch-repo">${escapeHtml(s.title || s.targetId)} <span class="badge badge-neutral">${s.kind === 'season' ? '合集' : s.kind === 'series' ? '视频列表' : '收藏夹'}</span>${s.triageMode === 'three_way' ? ' <span class="badge badge-series">三路分拣</span>' : ''}${s.autoLearn ? ` <span class="badge badge-ok">自动直通学习${s.defaultCategory ? ` · ${escapeHtml(s.defaultCategory)}` : ''}</span>` : ''}${s.autoPorter ? ` <span class="badge badge-ok">自动搬运${s.porterTargetSubdir ? ` · ${escapeHtml(s.porterTargetSubdir)}` : ''}</span>` : ''}</div>
                           <div class="watch-note">${escapeHtml(s.canonicalUrl || s.targetId)}${s.note ? ` · ${escapeHtml(s.note)}` : ''}</div>
                         </div>
                         <div style="display:flex; gap:6px; align-items:center; flex-shrink:0; flex-wrap:wrap;">
+                          ${
+                            s.kind === 'fav'
+                              ? `<button class="btn btn-sm ${s.triageMode === 'three_way' ? 'btn-toggle-on' : 'btn-toggle-off'}" data-bili-toggle-triage="${escapeHtml(s.id)}" data-triage-next="${s.triageMode === 'three_way' ? 'off' : 'three_way'}">${s.triageMode === 'three_way' ? '三路分拣：已开' : '三路分拣：已关'}</button>`
+                              : ''
+                          }
                           ${
                             s.autoLearn
                               ? `<select class="select" style="width:auto; padding:2px 6px; font-size:11.5px;" data-bili-policy="${escapeHtml(s.id)}" title="非插件主线内容自动直通分流策略">
@@ -1993,6 +2022,27 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll('[data-upgrade-series]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const messageId = btn.getAttribute('data-upgrade-series');
+      const seasonId = btn.getAttribute('data-season-id') || '';
+      if (!messageId && !seasonId) return;
+      try {
+        invalidateSnapshot();
+        const { payload } = await callAppTool('pulse_ui_sources', {
+          action: 'upgrade_series',
+          messageId,
+          seasonId,
+        });
+        applySnapshot(payload);
+        showToast(payload?.actionInfo?.alreadyExists ? '该合集已在追更列表中' : '已升级为合集自动追更源');
+      } catch (err) {
+        showToast(err?.message || '升级合集失败');
+      }
+    });
+  });
+
   document.querySelectorAll('[data-send-porter]').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -2287,6 +2337,21 @@ function bindEvents() {
         });
         applySnapshot(payload);
         showToast(nextAuto ? '已开启新增自动直通待学队列' : '已关闭自动直通');
+      } catch (err) {
+        showToast(err?.message || '更新失败');
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-bili-toggle-triage]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        invalidateSnapshot();
+        const id = btn.getAttribute('data-bili-toggle-triage');
+        const triageMode = btn.getAttribute('data-triage-next') || 'off';
+        const { payload } = await callAppTool('pulse_ui_sources', { action: 'update_bilibili', id, triageMode });
+        applySnapshot(payload);
+        showToast(triageMode === 'three_way' ? '已开启收藏夹三路分拣' : '已关闭三路分拣');
       } catch (err) {
         showToast(err?.message || '更新失败');
       }

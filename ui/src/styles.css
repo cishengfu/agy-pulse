@@ -265,6 +265,11 @@ textarea {
   color: var(--warn);
 }
 
+.badge-series {
+  background: rgba(147, 51, 234, 0.14);
+  color: #9333ea;
+}
+
 .tabs {
   display: flex;
   align-items: center;
