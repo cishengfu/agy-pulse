@@ -2,7 +2,7 @@
 
 All notable changes to `agy-pulse` (哈基信使 · AGY Pulse) are documented in this file.
 
-## [0.6.0] - 未发布
+## [0.6.0] - 2026-12-31
 
 ### Added
 - GitHub 巡检合并已标星公开仓库、参与过的 Issue 和手动追更清单。默认追踪最多 100 个标星仓库，每轮最多检查 40 个仓库。`github.excludeRepos` 只影响标星追更。
