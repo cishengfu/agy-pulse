@@ -1,6 +1,6 @@
 # 哈基信使 · AGY Pulse 详细指南（原理、对照与大白话翻译）
 
-> 本文档面向所有 Google Antigravity 用户，介绍 **`agy-pulse`**（v0.5.0）的设计理念、**装上与没装的实际差异**、零 Token 多源主动巡检（含 B 站收藏夹自动三路分拣雷达）、双模对话与家族联动整理流程。
+> 本文档面向所有 Google Antigravity 用户，介绍 **`agy-pulse`**（v0.5.1）的设计理念、**装上与没装的实际差异**、零 Token 多源主动巡检（含 B 站收藏夹自动三路分拣雷达与搬运成功静默留档联动）、双模对话与家族联动整理流程。
 
 ---
 
@@ -34,7 +34,7 @@
 所有后台定时巡检与 `npm run poll` 均不调用任何大模型：
 - **GitHub Watchlist & 外部 Issue（`github`）**：基于本机已登录的 `gh` CLI 追踪关注仓库新 Release，并扫描近期参与过的外部 Issue 新评论/关闭状态及最近 60 天新版 Release。
 - **RSS / Atom 兴趣雷达（`rss`）**：零依赖原生解析 RSS 2.0 / Atom 1.0；内置关键词白名单过滤、1 MiB 体积封顶、Redirect 重定向校验与内网 SSRF 防护。
-- **B 站收藏夹与合集零 Cookie 雷达（`bilibili`）**：无需登录 Cookie 即可巡检公开收藏夹/合集更新，支持区分「新建源默认直通」与「单条已添源直通」、基于 `nonPluginPolicy` 路由非插件领域内容，并支持一键「送去学习」入队 `agy-engineer`（自动按跨状态去重，外链执行来源 URL 脱敏）。
+- **B 站收藏夹与合集零 Cookie 雷达（`bilibili`）**：无需登录 Cookie 即可巡检公开收藏夹/合集/视频列表更新，支持三路分拣与 `autoPorter` 自动派单；启用 `collectors.bilibili.autoReadOnPorterSuccess`（默认开启）后，搬运工校验并原子入库成功的视频会自动将对应 B 站源消息、全成功回执与已恢复的旧失败回执静默留档（`read: true`），失败或待审批项与其他追踪渠道保持未读强提醒；亦支持基于 `nonPluginPolicy` 路由非插件领域内容与一键「送去学习」入队 `agy-engineer`。
 - **本机仓库与复查哨兵（`local`）**：使用只读参数 `git --no-optional-locks -c core.fsmonitor=false` 检测未推送领先提交与超时脏工作区，并支持 `YYYY-MM-DD` 到期复查日程提醒。
 - **Gmail 受控入箱（`gmail` / `pulse_ingest`）**：不内置脆弱的 IMAP 明文密码直连；仅允许受控接口投递来自官方 `gmail` 只读筛选后的摘要，按 `messageId` 幂等去重，且严格拦截 OTP 验证码、重置密码链接与非 `mail.google.com` 外链。
 

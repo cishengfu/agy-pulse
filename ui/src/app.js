@@ -103,7 +103,7 @@ function invalidateSnapshot() {
   state.lastRevision = '';
 }
 
-const app = new App({ name: 'agy-pulse', version: '0.5.0' }, {});
+const app = new App({ name: 'agy-pulse', version: '0.5.1' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -1483,6 +1483,10 @@ function renderWatchlistView() {
           </label>
         </div>
         <p class="section-sub">仅走免 Cookie 公开只读接口（支持公开收藏夹链接 / <code>media_id</code>、UP 主合集及旧版视频列表）；追 UP 主全量投稿请用上方 RSS 雷达。</p>
+        <label class="checkbox-row" style="font-size:12px;">
+          <input type="checkbox" id="chk-bili-autoread-porter" ${bili.autoReadOnPorterSuccess !== false ? 'checked' : ''} />
+          <span>搬运入库成功后自动静默已读（保留历史留档，失败或待审仍强提醒）</span>
+        </label>
         <div class="sub-panel-card">
           <div class="sub-panel-title">① 添加新的 B 站收藏夹 / 合集 / 视频列表</div>
           <div class="form-row">
@@ -2290,6 +2294,21 @@ function bindEvents() {
   document.getElementById('chk-rss-enabled')?.addEventListener('change', (e) => toggleSource('rss', Boolean(e.target.checked), 'RSS 巡检'));
   document.getElementById('chk-local-enabled')?.addEventListener('change', (e) => toggleSource('local', Boolean(e.target.checked), '本地巡检'));
   document.getElementById('chk-bili-enabled')?.addEventListener('change', (e) => toggleSource('bilibili', Boolean(e.target.checked), 'B 站公开巡检'));
+  document.getElementById('chk-bili-autoread-porter')?.addEventListener('change', async (e) => {
+    const enabled = Boolean(e.target.checked);
+    try {
+      invalidateSnapshot();
+      const { payload } = await callAppTool('pulse_ui_sources', {
+        action: 'toggle',
+        collector: 'bilibili',
+        autoReadOnPorterSuccess: enabled,
+      });
+      applySnapshot(payload);
+      showToast(`搬运成功自动静默已读已${enabled ? '开启' : '关闭'}`);
+    } catch (err) {
+      showToast(err?.message || '切换失败');
+    }
+  });
   document.getElementById('chk-gmail-enabled')?.addEventListener('change', (e) => toggleSource('gmail', Boolean(e.target.checked), 'Gmail 受控入箱'));
 
   document.getElementById('btn-bili-add')?.addEventListener('click', async () => {

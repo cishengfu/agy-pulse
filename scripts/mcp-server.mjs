@@ -71,7 +71,7 @@ const PKG_VERSION = (() => {
       // 安装态仅携带 plugin.json，继续尝试兜底清单
     }
   }
-  return '0.5.0';
+  return '0.5.1';
 })();
 
 const SERVER_INFO = {
@@ -239,7 +239,11 @@ const TOOLS = [
           enum: ['github', 'rss', 'local', 'gmail', 'bilibili'],
           description: '要开关的采集器名称（toggle 时必填）。',
         },
-        enabled: { type: 'boolean', description: '开关状态（toggle 时必填）。' },
+        enabled: { type: 'boolean', description: '开关状态（toggle 时使用）。' },
+        autoReadOnPorterSuccess: {
+          type: 'boolean',
+          description: 'B 站自动搬运入库成功后是否自动将源消息、成功回执及已恢复旧失败回执静默标为已读（默认 true；toggle 且 collector=bilibili 时生效）。',
+        },
       },
     },
   },
@@ -418,6 +422,7 @@ const TOOLS = [
         workspace: { type: 'string' },
         collector: { type: 'string', enum: ['github', 'rss', 'local', 'gmail', 'bilibili'] },
         enabled: { type: 'boolean' },
+        autoReadOnPorterSuccess: { type: 'boolean' },
       },
       required: ['action'],
     },
@@ -445,6 +450,7 @@ const TOOLS = [
         leftMarginPx: { type: 'integer' },
         rightMarginPx: { type: 'integer' },
         privacyMode: { type: 'boolean' },
+        autoReadOnPorterSuccess: { type: 'boolean' },
         view: { type: 'string' },
       },
     },
@@ -1019,15 +1025,28 @@ async function handleToolCall(name, args = {}) {
         messageId: resolvedMsgId,
       });
     } else if (action === 'toggle') {
-      if (!args.collector || typeof args.enabled !== 'boolean') {
-        throw new PublicError('切换采集器开关需同时提供 collector 与 enabled。');
+      if (!args.collector) {
+        throw new PublicError('切换采集器开关需提供 collector。');
+      }
+      const hasEnabled = typeof args.enabled === 'boolean';
+      const hasAutoRead =
+        args.collector === 'bilibili' && typeof args.autoReadOnPorterSuccess === 'boolean';
+      if (!hasEnabled && !hasAutoRead) {
+        throw new PublicError('切换采集器开关需同时提供 collector 与有效开关参数（如 enabled）。');
       }
       if (args.collector === 'github') {
         saveConfig(dataDir, { github: { enabled: args.enabled } });
       } else {
-        saveConfig(dataDir, { collectors: { [args.collector]: { enabled: args.enabled } } });
+        const collectorPatch = {};
+        if (hasEnabled) collectorPatch.enabled = args.enabled;
+        if (hasAutoRead) collectorPatch.autoReadOnPorterSuccess = args.autoReadOnPorterSuccess;
+        saveConfig(dataDir, { collectors: { [args.collector]: collectorPatch } });
       }
-      actionInfo = { collector: args.collector, enabled: args.enabled };
+      actionInfo = {
+        collector: args.collector,
+        ...(hasEnabled ? { enabled: args.enabled } : {}),
+        ...(hasAutoRead ? { autoReadOnPorterSuccess: args.autoReadOnPorterSuccess } : {}),
+      };
     }
 
     if (name === 'pulse_ui_sources') {
@@ -1073,7 +1092,7 @@ async function handleToolCall(name, args = {}) {
         `- 本地工作区 & 复查哨兵：${local.enabled ? '开启' : '关闭'}（${local.repos.length} 个仓库，${local.reminders.length} 条复查提醒）`,
         ...local.repos.map((r) => `  • 仓库 ${r.name}：\`${r.path}\`（脏目录阈值 ${r.dirtyAfterHours}h）`),
         ...local.reminders.map((r) => `  • 复查 [${r.id}] ${r.dueDate} — ${r.title}${r.workspace ? ` (${r.workspace})` : ''}`),
-        `- B 站公开雷达（零 Cookie）：${bili.enabled ? '开启' : '关闭'}（${bili.sources.length} 个公开源）`,
+        `- B 站公开雷达（零 Cookie）：${bili.enabled ? '开启' : '关闭'}（${bili.sources.length} 个公开源｜搬运入库自动静默已读：${bili.autoReadOnPorterSuccess !== false ? '开启' : '关闭'}）`,
         ...bili.sources.map(
           (s) =>
             `  • [${s.id}] (${s.kind === 'season' ? '合集' : s.kind === 'series' ? '视频列表' : '收藏夹'}) ${s.title || s.targetId} — ${s.canonicalUrl}${s.triageMode === 'three_way' ? '｜三路分拣:开启' : ''}${s.autoLearn ? `｜自动送学:开启${s.defaultCategory ? `(${s.defaultCategory})` : ''}｜非主线:${s.nonPluginPolicy || 'skip_auto'}` : ''}${s.autoPorter ? `｜自动搬运:开启${s.porterTargetSubdir ? `(${s.porterTargetSubdir})` : ''}` : ''}`
@@ -1180,6 +1199,11 @@ async function handleToolCall(name, args = {}) {
     if (args.rightMarginPx !== undefined) uiPatch.rightMarginPx = Number(args.rightMarginPx);
     if (args.privacyMode !== undefined) uiPatch.privacyMode = Boolean(args.privacyMode);
     if (Object.keys(uiPatch).length > 0) patch.ui = uiPatch;
+    if (typeof args.autoReadOnPorterSuccess === 'boolean') {
+      patch.collectors = {
+        bilibili: { autoReadOnPorterSuccess: args.autoReadOnPorterSuccess },
+      };
+    }
 
     withStoreLock(dataDir, () => {
       if (patch.chat) {

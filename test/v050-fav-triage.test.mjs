@@ -807,7 +807,8 @@ test('8. MCP 端到端验证三路分拣配置、upgrade_series/dismiss_candidat
     .split(/\r?\n/)
     .filter((l) => l.trim())
     .map((l) => JSON.parse(l));
-  assert.equal(out1[0].result.serverInfo.version, '0.5.0');
+  const pluginPkg = JSON.parse(fs.readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
+  assert.equal(out1[0].result.serverInfo.version, pluginPkg.version);
   assert.match(out1[2].result.content[0].text, /三路分拣:开启/);
   const snap = out1[3].result.structuredContent;
   assert.equal(snap.config.collectors.bilibili.sources[0].triageMode, 'three_way');
