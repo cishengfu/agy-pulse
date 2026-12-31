@@ -326,8 +326,9 @@ test('3. 场景 3：首试失败保持 read:false → 重试成功连带三连�
 
   assert.equal(failRes.receiptRead, false);
   assert.equal(failRes.receiptMessage.read, false);
-  assert.deepEqual(failRes.receiptMessage.meta.failedBvids, ['BV1Rtry00001']);
-  assert.deepEqual(failRes.receiptMessage.meta.failedSourceMessageIds, [srcMsg.id]);
+  assert.equal(failRes.receiptMessage.meta.failedItems.length, 1);
+  assert.equal(failRes.receiptMessage.meta.failedItems[0].bvid, 'BV1Rtry00001');
+  assert.equal(failRes.receiptMessage.meta.failedItems[0].pulseMessageId, srcMsg.id);
   assert.equal(listMessages(dir).counts.unread, 2); // 源消息 + 失败回执均为未读强提醒
 
   // 第 2 次重试：成功入库
@@ -547,6 +548,7 @@ test('6. 场景 6：开关关闭（autoReadOnPorterSuccess: false）→ 回退�
     body: '- ❌ 关闭开关视频：超时',
     meta: {
       category: 'porter-receipt',
+      receiptVersion: PORTER_RECEIPT_CONTRACT_VERSION,
       failedCount: 1,
       failedItems: [{ pulseMessageId: srcMsg.id, bvid: 'BV1Off000001' }],
     },
@@ -655,7 +657,7 @@ test('7. 场景 7：跨渠道隔离不误伤 + 历史旧失败回执兼容边界
       upgradePrompted: true,
     },
   }).message;
-  // 历史旧版纯文本单失败回执（无 meta.failedItems，精确完整标题 >= 6 字）应可安全销账
+  // 旧版只有文字，即使完整标题相同也不能据此销账。
   const legacySingleFail = appendMessage(dir, {
     source: 'porter',
     dedupeKey: 'porter:batch:1735590000:0:1:0',
@@ -700,13 +702,13 @@ test('7. 场景 7：跨渠道隔离不误伤 + 历史旧失败回执兼容边界
   });
 
   assert.deepEqual(res.markedSourceMessageIds, [autoPorterBili.id]);
-  assert.deepEqual(res.resolvedFailureReceiptIds, [legacySingleFail.id]);
+  assert.deepEqual(res.resolvedFailureReceiptIds, []);
   assert.deepEqual(res.skippedUpgradePromptIds, [upgradePromptMsg.id]);
 
   const all = listMessages(dir, { includeDeals: true }).messages;
   const byId = (id) => all.find((m) => m.id === id);
   assert.equal(byId(autoPorterBili.id).read, true);
-  assert.equal(byId(legacySingleFail.id).read, true);
+  assert.equal(byId(legacySingleFail.id).read, false);
 
   // 以下全部保持 read: false，绝对零误伤
   for (const preserved of [

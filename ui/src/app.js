@@ -2302,18 +2302,26 @@ function bindEvents() {
   document.getElementById('chk-local-enabled')?.addEventListener('change', (e) => toggleSource('local', Boolean(e.target.checked), '本地巡检'));
   document.getElementById('chk-bili-enabled')?.addEventListener('change', (e) => toggleSource('bilibili', Boolean(e.target.checked), 'B 站公开巡检'));
   document.getElementById('chk-bili-autoread-porter')?.addEventListener('change', async (e) => {
-    const enabled = Boolean(e.target.checked);
+    const box = e.target;
+    const enabled = box.checked;
+    box.disabled = true;
     try {
       invalidateSnapshot();
-      const { payload } = await callAppTool('pulse_ui_sources', {
+      const { res, payload } = await callAppTool('pulse_ui_sources', {
         action: 'toggle',
         collector: 'bilibili',
         autoReadOnPorterSuccess: enabled,
       });
+      if (res?.isError || payload?.config?.collectors?.bilibili?.autoReadOnPorterSuccess !== enabled) {
+        throw new Error('切换失败');
+      }
       applySnapshot(payload);
       showToast(`搬运成功自动静默已读已${enabled ? '开启' : '关闭'}`);
     } catch (err) {
+      box.checked = state.config?.collectors?.bilibili?.autoReadOnPorterSuccess !== false;
       showToast(err?.message || '切换失败');
+    } finally {
+      box.disabled = false;
     }
   });
   document.getElementById('chk-gmail-enabled')?.addEventListener('change', (e) => toggleSource('gmail', Boolean(e.target.checked), 'Gmail 受控入箱'));

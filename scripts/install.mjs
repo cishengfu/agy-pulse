@@ -10,9 +10,9 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  * 解析命令行 --target 与 --data-dir 参数。
  * @param {string[]} argv
  */
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let targetDir = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-pulse');
-  let dataDir = path.join(os.homedir(), '.agy-pulse');
+  let dataDir;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -24,6 +24,21 @@ function parseArgs(argv) {
     else dataDir = value;
   }
   return { targetDir, dataDir };
+}
+
+function resolveDataDir(explicitDir, previousHome) {
+  if (explicitDir) return path.resolve(explicitDir);
+  if (previousHome === undefined) return path.join(os.homedir(), '.agy-pulse');
+  const message = '已有 AGY_PULSE_HOME 无效，请检查 mcp_config.json 或显式指定 --data-dir。';
+  if (
+    typeof previousHome !== 'string' || previousHome !== previousHome.trim() ||
+    /[\u0000-\u001f\u007f]/u.test(previousHome) || /^[\\/]{2}[?.][\\/]|^[\\/]\?\?[\\/]/.test(previousHome) ||
+    previousHome.split(/[\\/]/).includes('..') || !path.isAbsolute(previousHome) ||
+    (process.platform === 'win32' && path.parse(previousHome).root.length <= 1)
+  ) {
+    throw new Error(message);
+  }
+  return path.resolve(previousHome);
 }
 
 function checkRootDir(dir, label) {
@@ -146,18 +161,31 @@ export function resolveNodeRuntime(env = process.env, execPath = process.execPat
  */
 export function installPlugin(opts = {}) {
   const targetDir = path.resolve(opts.targetDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-pulse'));
-  const dataDir = path.resolve(opts.dataDir || path.join(os.homedir(), '.agy-pulse'));
   checkRootDir(targetDir, '安装目标');
-  checkRootDir(dataDir, '数据');
   const targetLocation = physicalDirectory(targetDir);
-  const dataLocation = physicalDirectory(dataDir);
   const sourceLocation = physicalDirectory(REPO_ROOT);
-  if (
-    targetLocation === path.parse(targetLocation).root ||
-    dataLocation === path.parse(dataLocation).root ||
-    within(targetLocation, sourceLocation) ||
-    within(dataLocation, targetLocation) || sourceLocation === dataLocation
-  ) {
+  if (targetLocation === path.parse(targetLocation).root || within(targetLocation, sourceLocation)) {
+    throw new Error('安装目录与源码、数据目录或磁盘根目录冲突。');
+  }
+
+  const manifestPath = path.join(targetDir, 'plugin.json');
+  const existingPlugin = checkChildPath(targetDir, 'plugin.json', 'file');
+  if (existingPlugin && readObject(manifestPath).name !== 'agy-pulse') {
+    throw new Error('目标目录属于其他插件。');
+  }
+  if (!existingPlugin && fs.existsSync(targetDir) && fs.readdirSync(targetDir).length) {
+    throw new Error('请选择空目录或已有的 agy-pulse 插件目录。');
+  }
+  checkChildPath(targetDir, 'mcp_config.json', 'file');
+  const mcpPath = path.join(targetDir, 'mcp_config.json');
+  const previous = readObject(mcpPath);
+  const previousServers = section(previous.mcpServers);
+  const ownServer = section(previousServers['agy-pulse']);
+  const ownEnv = section(ownServer.env);
+  const dataDir = resolveDataDir(opts.dataDir, ownEnv.AGY_PULSE_HOME);
+  checkRootDir(dataDir, '数据');
+  const dataLocation = physicalDirectory(dataDir);
+  if (dataLocation === path.parse(dataLocation).root || within(dataLocation, targetLocation) || sourceLocation === dataLocation) {
     throw new Error('安装目录与源码、数据目录或磁盘根目录冲突。');
   }
   for (const name of ['config.json', 'state.json', 'messages.jsonl', 'secrets.json', 'notify-state.json', 'unread-summary.json']) {
@@ -169,14 +197,6 @@ export function installPlugin(opts = {}) {
     throw new Error(`未找到构建后的面板 HTML：${uiHtmlPath}（请先执行 npm run build:ui）`);
   }
 
-  const manifestPath = path.join(targetDir, 'plugin.json');
-  const existingPlugin = checkChildPath(targetDir, 'plugin.json', 'file');
-  if (existingPlugin && readObject(manifestPath).name !== 'agy-pulse') {
-    throw new Error('目标目录属于其他插件。');
-  }
-  if (!existingPlugin && fs.existsSync(targetDir) && fs.readdirSync(targetDir).length) {
-    throw new Error('请选择空目录或已有的 agy-pulse 插件目录。');
-  }
   const entries = [
     'plugin.json',
     'README.md',
@@ -202,16 +222,11 @@ export function installPlugin(opts = {}) {
       throw new Error('安装会覆盖其他目录的文件，请选择专用插件目录。');
     }
   }
-  checkChildPath(targetDir, 'mcp_config.json', 'file');
   checkChildPath(targetDir, 'hooks.json', 'file');
 
   const runtime = resolveNodeRuntime();
   const mcpServerPath = path.join(targetDir, 'scripts', 'mcp-server.mjs');
-  const mcpPath = path.join(targetDir, 'mcp_config.json');
   const hooksPath = path.join(targetDir, 'hooks.json');
-  const previous = readObject(mcpPath);
-  const previousServers = section(previous.mcpServers);
-  const ownServer = section(previousServers['agy-pulse']);
   const ownTools = { ...section(ownServer.tools) };
   for (const [name, eager] of [
     ['pulse_open', false],
@@ -224,7 +239,7 @@ export function installPlugin(opts = {}) {
     ownTools[name] = { ...section(ownTools[name]), eager };
   }
   const nextEnv = {
-    ...section(ownServer.env),
+    ...ownEnv,
     AGY_PULSE_HOME: dataDir,
     ...runtime.mcpEnvExtra,
   };

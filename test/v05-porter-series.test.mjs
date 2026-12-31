@@ -193,7 +193,7 @@ test('3. sendMessageToPorter 友好探测缺失、跨状态去重(inbox/jobs/ado
   assert.equal(rDupInbox.duplicate, true);
   assert.equal(rDupInbox.duplicateStatus, 'inbox_queued');
 
-  // 交叉使用 agy-porter/lib/pulse-bridge.mjs 读取并消费 inbox，确认 100% 兼容
+  // 搬运工查看有效派单后仍需等任务落盘才确认收件。
   const bridge = await import(PORTER_BRIDGE_URL);
   const drained = bridge.drainInboxRequests({ dataDir: porterDir });
   assert.equal(drained.length, 1);
@@ -202,6 +202,7 @@ test('3. sendMessageToPorter 友好探测缺失、跨状态去重(inbox/jobs/ado
   assert.equal(drained[0].payload.targetSubdir, path.join('B站 - up主合集', 'STN工作室'));
   assert.equal(drained[0].payload.series, 'STN快报');
   assert.equal(drained[0].payload.creator, 'STN工作室');
+  assert.equal(fs.existsSync(drained[0].filePath), true);
 
   // jobs.json 已存在时去重（cancelled 状态不阻断）
   fs.writeFileSync(
@@ -212,9 +213,13 @@ test('3. sendMessageToPorter 友好探测缺失、跨状态去重(inbox/jobs/ado
     }),
     'utf8'
   );
+  drained[0].acknowledge();
+  assert.equal(fs.existsSync(drained[0].filePath), false);
   const rAfterCancel = sendMessageToPorter(pulseDir, ins1.message.id, { porterDir });
   assert.equal(rAfterCancel.duplicate, false);
-  bridge.drainInboxRequests({ dataDir: porterDir });
+  const reissued = bridge.drainInboxRequests({ dataDir: porterDir });
+  assert.equal(reissued.length, 1);
+  assert.equal(reissued[0].payload.requestId, rAfterCancel.id);
 
   fs.writeFileSync(
     path.join(porterDir, 'jobs.json'),
@@ -224,6 +229,8 @@ test('3. sendMessageToPorter 友好探测缺失、跨状态去重(inbox/jobs/ado
     }),
     'utf8'
   );
+  reissued[0].acknowledge();
+  assert.equal(fs.existsSync(reissued[0].filePath), false);
   const rDupJob = sendMessageToPorter(pulseDir, ins1.message.id, { porterDir });
   assert.equal(rDupJob.duplicate, true);
   assert.equal(rDupJob.duplicateStatus, 'pending');
