@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createAutoPoll } from '../lib/auto-poll.mjs';
 import { sendPulseChat, testChatConnection } from '../lib/chat.mjs';
 import { ingestGmailSignals } from '../lib/collectors/gmail.mjs';
 import { runPulsePoll } from '../lib/collectors/index.mjs';
@@ -788,7 +789,7 @@ function buildUiSnapshot(dataDir, opts = {}) {
 
 // 巡检互斥锁与后台静默定时器
 let pollInFlight = null;
-let autoPollTimer = null;
+const autoPoll = process.env.AGY_PULSE_NO_STARTUP_POLL === '1' ? null : createAutoPoll(runPollGuarded);
 
 async function runPollGuarded(dataDir) {
   if (pollInFlight) {
@@ -798,54 +799,6 @@ async function runPollGuarded(dataDir) {
     pollInFlight = null;
   });
   return pollInFlight;
-}
-
-function scheduleAutoPoll(dataDir) {
-  if (autoPollTimer) {
-    clearInterval(autoPollTimer);
-    autoPollTimer = null;
-  }
-
-  if (process.env.AGY_PULSE_NO_STARTUP_POLL === '1') {
-    return;
-  }
-
-  const config = readConfig(dataDir);
-  if (!config.autoPollEnabled) {
-    return;
-  }
-
-  const intervalMinutes = Math.max(5, Number(config.pollIntervalMinutes) || 60);
-  const intervalMs = intervalMinutes * 60 * 1000;
-
-  autoPollTimer = setInterval(() => {
-    runPollGuarded(dataDir).catch(() => {
-      process.stderr.write('[agy-pulse:auto-poll] 巡检失败。\n');
-    });
-  }, intervalMs);
-  autoPollTimer.unref();
-}
-
-function maybeRunStartupPoll(dataDir) {
-  if (process.env.AGY_PULSE_NO_STARTUP_POLL === '1') {
-    return;
-  }
-  const config = readConfig(dataDir);
-  if (!config.autoPollEnabled) return;
-
-  const state = readState(dataDir);
-  const intervalMs = Math.max(5, Number(config.pollIntervalMinutes) || 60) * 60 * 1000;
-  const lastMs = Date.parse(state.lastPollAt || '');
-  const due = !Number.isFinite(lastMs) || Date.now() - lastMs >= intervalMs;
-
-  if (due) {
-    const t = setTimeout(() => {
-      runPollGuarded(dataDir).catch(() => {
-        process.stderr.write('[agy-pulse:startup-poll] 巡检失败。\n');
-      });
-    }, 8000);
-    t.unref();
-  }
 }
 
 async function handleToolCall(name, args = {}) {
@@ -1225,7 +1178,7 @@ async function handleToolCall(name, args = {}) {
     });
 
     if (args.autoPollEnabled !== undefined || args.pollIntervalMinutes !== undefined) {
-      scheduleAutoPoll(dataDir);
+      autoPoll?.schedule(dataDir);
     }
     const snap = buildUiSnapshot(dataDir, { view: typeof args.view === 'string' && args.view ? args.view : 'settings' });
     return appResult(JSON.stringify(snap), snap);
@@ -1443,8 +1396,7 @@ async function handleMessage(msg) {
 try {
   const bootDataDir = getDataDir();
   ensureStore(bootDataDir);
-  scheduleAutoPoll(bootDataDir);
-  maybeRunStartupPoll(bootDataDir);
+  autoPoll?.schedule(bootDataDir, { startup: true });
 } catch {
   process.stderr.write('[agy-pulse:mcp] 存储暂不可用，可恢复数据目录后重试。\n');
 }
@@ -1491,7 +1443,7 @@ process.stdin.on('data', (chunk) => {
 });
 process.stdin.on('end', () => {
   if (!discard && size) dispatch(Buffer.concat(fragments, size).toString('utf8'));
-  clearInterval(autoPollTimer);
+  autoPoll?.stop();
 });
 process.stdin.on('error', () => process.exit(1));
 process.stdout.on('error', (error) => {

@@ -52,6 +52,7 @@ const state = {
   pendingAutoSync: false,
   replyToId: '',
   draftText: '',
+  draftSeq: 0,
   watchRepoInput: '',
   watchNoteInput: '',
   rssUrlInput: '',
@@ -504,6 +505,7 @@ async function handleMarkAction(action, id = '') {
 async function handleSendChat() {
   const text = state.draftText.trim();
   if (!text || state.sending) return;
+  const seq = state.draftSeq;
   state.sending = true;
   render();
   try {
@@ -514,9 +516,11 @@ async function handleSendChat() {
       filter: state.filter,
       query: state.query,
     });
-    state.draftText = '';
-    state.replyToId = '';
-    state.shouldScrollBottom = true;
+    if (seq === state.draftSeq) {
+      state.draftText = '';
+      state.replyToId = '';
+      state.shouldScrollBottom = true;
+    }
     applySnapshot(payload);
     if (payload?.chatResult?.mode === 'note-only' && payload.chatResult.hint) {
       showToast('已记录备忘（可在设置开启直聊 API）');
@@ -1248,12 +1252,12 @@ function renderFeedView() {
     `
     : '';
 
-  const replyTarget = state.replyToId ? msgMap.get(state.replyToId) : null;
+  const replyTarget = msgMap.get(state.replyToId);
   const replyTargetLabel = replyTarget
     ? state.privacyMode && isDealMessage(replyTarget)
       ? '🔒 好物捡漏（防偷窥）'
       : replyTarget.title || replyTarget.body.slice(0, 48)
-    : '';
+    : '其他视图的卡片';
   const chatEnabled = state.config?.chat?.provider && state.config.chat.provider !== 'none' && state.config.chat.hasApiKey;
   const modeHint = chatEnabled
     ? `直聊已就绪：${state.config.chat.provider}${state.config.chat.model ? ` (${state.config.chat.model})` : ''}`
@@ -1265,7 +1269,7 @@ function renderFeedView() {
     <footer class="composer">
       ${batchBarHtml}
       ${
-        replyTarget
+        state.replyToId
           ? `<div class="reply-banner">
               <span>正在引用：${escapeHtml(replyTargetLabel)}</span>
               <button class="btn btn-sm btn-ghost" id="btn-clear-reply">✕</button>
@@ -1972,6 +1976,7 @@ function bindEvents() {
 
   document.querySelectorAll('[data-reply-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      state.draftSeq++;
       state.replyToId = btn.getAttribute('data-reply-id') || '';
       render();
       document.getElementById('input-chat')?.focus();
@@ -2189,6 +2194,7 @@ function bindEvents() {
   });
 
   document.getElementById('btn-clear-reply')?.addEventListener('click', () => {
+    state.draftSeq++;
     state.replyToId = '';
     render();
   });
@@ -2196,6 +2202,7 @@ function bindEvents() {
   const chatInput = document.getElementById('input-chat');
   if (chatInput) {
     chatInput.addEventListener('input', (e) => {
+      state.draftSeq++;
       state.draftText = e.target.value;
     });
     chatInput.addEventListener('keydown', (e) => {
