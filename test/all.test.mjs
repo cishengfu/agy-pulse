@@ -143,6 +143,7 @@ test('4. GitHub Collector Mock：Watchlist + 外部 Issue 评论/关闭 + 关联
     const now = new Date('2026-11-29T10:00:00Z');
     const mockGh = async (endpoint) => {
       if (endpoint === 'user') return { login: 'cishengfu' };
+      if (endpoint.startsWith('user/starred?')) return [];
       if (endpoint === 'repos/owner-a/tool-a/releases/latest') {
         return {
           tag_name: 'v2.0.0',
@@ -217,7 +218,7 @@ test('4. GitHub Collector Mock：Watchlist + 外部 Issue 评论/关闭 + 关联
         e.status = 404;
         throw e;
       }
-      if (endpoint === 'repos/ext-dev/closed-app/releases?per_page=1') {
+      if (endpoint === 'repos/ext-dev/closed-app/releases?per_page=10') {
         return [];
       }
       throw new Error(`Unexpected endpoint: ${endpoint}`);
@@ -225,6 +226,7 @@ test('4. GitHub Collector Mock：Watchlist + 外部 Issue 评论/关闭 + 关联
 
     const res1 = await runPulsePoll(dir, { ghExec: mockGh, now });
     assert.equal(res1.ok, true);
+    assert.deepEqual(res1.warnings, []);
     assert.equal(res1.addedCount, 4);
     assert.ok(res1.addedMessages.some((m) => m.dedupeKey === 'gh:release:owner-a/tool-a:v2.0.0'));
     assert.ok(res1.addedMessages.some((m) => m.dedupeKey === 'gh:issue:ext-dev/homura#16:comment:1002'));

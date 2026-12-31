@@ -25,6 +25,7 @@ import {
   addLocalRepo,
   addRssFeed,
   addWatchItem,
+  DEFAULT_STATE,
   deleteMessage,
   dismissBilibiliSeriesCandidate,
   ensureStore,
@@ -72,7 +73,7 @@ const PKG_VERSION = (() => {
       // 安装态仅携带 plugin.json，继续尝试兜底清单
     }
   }
-  return '0.5.1';
+  return '0.6.0';
 })();
 
 const SERVER_INFO = {
@@ -350,16 +351,21 @@ const TOOLS = [
   },
   {
     name: 'pulse_ui_watchlist',
-    description: '（仅面板调用）增删 Watchlist 仓库或切换 GitHub 外部 Issue 自动追踪选项。',
+    description: '（仅面板调用）管理 Watchlist、GitHub 巡检、标星仓库和外部 Issue 自动追踪选项。',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['add', 'remove', 'toggleGithub'],
+          enum: ['add', 'remove', 'toggleGithub', 'toggleStarred'],
         },
         repo: { type: 'string' },
         note: { type: 'string' },
+        trackReleases: { type: 'boolean' },
+        enabled: { type: 'boolean' },
+        autoTrackStarred: { type: 'boolean' },
+        maxStarredRepos: { type: 'integer', minimum: 1 },
+        excludeRepos: { type: 'array', items: { type: 'string' } },
         autoDiscoverMyIssues: { type: 'boolean' },
         myIssueLookbackDays: { type: 'integer' },
         includeOwnRepoIssues: { type: 'boolean' },
@@ -740,10 +746,25 @@ function buildUiSnapshot(dataDir, opts = {}) {
     archiveTotal = archived.total;
   }
 
-  const rawState = readState(dataDir);
+  const config = getPublicConfig(dataDir);
+  // 水位读坏时仍可查看消息；仅在快照中用占位值，巡检和写回必须严格读取。
+  let rawState;
+  const stateError = 'state.json 无法完整读取，请修复后再巡检。';
+  try {
+    rawState = readState(dataDir);
+  } catch {
+    rawState = { ...DEFAULT_STATE, lastPollError: stateError };
+  }
+  // 旧版版本表也会积累自动发现的仓名。面板只在手动清单里用它显示版本。
+  const watched = new Set(config.watchlist.map((item) => item.repo.toLowerCase()));
+  const repoLatestRelease = Object.fromEntries(
+    Object.entries(rawState.repoLatestRelease).filter(([repo]) => watched.has(repo))
+  );
   // v0.1.0 could persist arbitrary gh stderr in both of these fields. Return
   // only a known diagnostic category or a locally formatted count summary.
   const categories = [
+    stateError,
+    'GitHub API 限流，15 分钟后重试。',
     'GitHub CLI 超时，已终止子进程。',
     'GitHub 认证失败或权限不足。',
     'GitHub 资源不存在。',
@@ -774,14 +795,20 @@ function buildUiSnapshot(dataDir, opts = {}) {
     revision,
     messages,
     counts,
-    config: getPublicConfig(dataDir),
+    config,
     state: {
       initialized: rawState.initialized,
       githubUser: rawState.githubUser,
+      githubSync: {
+        login: rawState.githubSync.login,
+        coveredRepos: Object.keys(rawState.githubSync.starredBaseline).length,
+        nextCursor: rawState.githubSync.nextCursor,
+        retryAfter: rawState.githubSync.retryAfter,
+      },
       lastPollAt: rawState.lastPollAt,
       lastPollError,
       lastPollSummary,
-      repoLatestRelease: rawState.repoLatestRelease,
+      repoLatestRelease,
       bilibiliUpgradeCandidates: rawState.bilibiliUpgradeCandidates || {},
     },
   };
@@ -1117,17 +1144,18 @@ async function handleToolCall(name, args = {}) {
     const action = args.action;
     let actionInfo = null;
     if (action === 'add') {
-      actionInfo = addWatchItem(dataDir, { repo: args.repo, note: args.note });
+      actionInfo = addWatchItem(dataDir, { repo: args.repo, note: args.note, trackReleases: args.trackReleases });
     } else if (action === 'remove') {
       actionInfo = removeWatchItem(dataDir, args.repo);
-    } else if (action === 'toggleGithub') {
-      saveConfig(dataDir, {
-        github: {
-          ...(args.autoDiscoverMyIssues !== undefined ? { autoDiscoverMyIssues: Boolean(args.autoDiscoverMyIssues) } : {}),
-          ...(args.myIssueLookbackDays !== undefined ? { myIssueLookbackDays: Number(args.myIssueLookbackDays) } : {}),
-          ...(args.includeOwnRepoIssues !== undefined ? { includeOwnRepoIssues: Boolean(args.includeOwnRepoIssues) } : {}),
-        },
-      });
+    } else if (action === 'toggleGithub' || action === 'toggleStarred') {
+      const fields = ['autoTrackStarred', 'maxStarredRepos', 'excludeRepos'];
+      if (action === 'toggleGithub') {
+        fields.push('enabled', 'autoDiscoverMyIssues', 'myIssueLookbackDays', 'includeOwnRepoIssues');
+      }
+      const github = Object.fromEntries(fields.filter((key) => Object.hasOwn(args, key)).map((key) => [key, args[key]]));
+      if (action === 'toggleStarred' && args.enabled !== undefined) github.autoTrackStarred ??= args.enabled;
+      if (!Object.keys(github).length) throw new PublicError('请提供要更新的 GitHub 追踪设置。');
+      saveConfig(dataDir, { github });
     }
     const snap = buildUiSnapshot(dataDir, { view: 'watchlist' });
     const payload = { ...snap, actionInfo };

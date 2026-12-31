@@ -3,7 +3,7 @@
   <h1>哈基信使 · AGY Pulse</h1>
   <p>Antigravity 六号位家族插件：零 Token 主动情报巡检、永久侧边栏消息流与双模对话</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.5.1-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.6.0-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/collector-zero%20token-purple?style=flat-square" alt="zero-token" />
@@ -17,7 +17,7 @@
 ## 核心特性
 
 - **零 Token 多源主动采集（GitHub + RSS + 本地仓库与复查 + Gmail 受控入箱）**
-  - **GitHub Watchlist & 外部 Issue 自动追踪**：追踪关注仓库新版 Release；基于本机已登录 `gh` CLI 扫描近期参与的外部 Issue 新评论/关闭状态，并顺藤摸瓜核查最近 60 天内的新版 Release。
+  - **GitHub 只读追踪**。打开「追踪清单」可查看上次识别的 `gh` 账号、标星覆盖数和各项开关。自动追更已标星的公开仓库，默认最多 100 个，首次只记录当前版本。另可查看近 90 天参与的外部 Issue 回复、关闭动态和关联仓库近 60 天的 Release，或手动加入未标星仓库和有权访问的私有仓库。`github.excludeRepos` 只排除标星追更。消息上的标星提醒只提供仓库主页链接，插件不会替你点 Star。
   - **RSS / Atom 长尾兴趣雷达（`rss`）**：零依赖原生解析 RSS 2.0 / Atom 1.0，支持可选关键词过滤（仅命中关键词才推送）、SSRF 内网/重定向拦截、1 MiB 体积限制与首次订阅 3 条基线防刷屏。
   - **本机工作区 Git 与到期复查哨兵（`local`）**：纯只读 `git` 检测指定仓库「领先远端未推送」与「超时未提交脏工作区」（默认持续 ≥ 12 小时才报，防写代码途中刷屏），并支持 `YYYY-MM-DD` 到期复查日期提醒。
   - **Gmail 受控入箱（`gmail` / `pulse_ingest`）**：不在本机保存邮箱密码或裸连 IMAP；由主会话或 `/schedule` 调官方 `gmail` 插件只读筛选重要安全/账单/GitHub 邮件后安全投递入箱（严格过滤非 `mail.google.com` 链接并按 `messageId` 去重）。
@@ -41,7 +41,7 @@
   - `config.json`：巡检周期、追踪清单、直聊非敏感配置
   - `secrets.json`：可选 API Key（独立文件、`0o600` 权限，绝不返回给模型或写入快照）
   - `messages.jsonl`：永久消息时间线与去重索引
-  - `state.json`：巡检水位线与已见 `dedupeKey` 记录
+  - `state.json` 保存巡检进度与已见 `dedupeKey`，其中 `githubSync` 记录当前账号的标星基线、已提醒仓库、轮转位置和重试时间。
 
 ## 安装与开发命令
 

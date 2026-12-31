@@ -12,6 +12,15 @@ import { collectGithubSignals } from '../lib/collectors/github.mjs';
 import { runPulsePoll } from '../lib/collectors/index.mjs';
 import { listMessages, readState, saveConfig } from '../lib/store.mjs';
 
+function githubWithReleases(release) {
+  return async (endpoint) => {
+    if (endpoint === 'user') return { login: 'reader' };
+    if (endpoint.startsWith('user/starred?')) return [];
+    if (endpoint.endsWith('/releases/latest')) return release;
+    assert.fail('Unexpected request: ' + endpoint);
+  };
+}
+
 test('gh runs a bounded GET with literal arguments and does not return subprocess diagnostics', async (t) => {
   const original = childProcess.execFile;
   const invocations = [];
@@ -51,23 +60,29 @@ test('validated issue identifiers select the last comment page and links fall ba
   const result = await collectGithubSignals({
     config: { github: { username: 'reader', autoDiscoverMyIssues: true } },
     state: { initialized: true },
+    now: new Date('2026-01-10T12:00:00Z'),
     ghExec: async (endpoint) => {
       calls.push(endpoint);
+      if (endpoint === 'user') return { login: 'reader' };
+      if (endpoint.startsWith('user/starred?')) return [];
       if (endpoint.startsWith('search/issues?')) return { items: [
         null, { ...base, number: 'wrong' },
         { ...base, number: 3, repository_url: 'https://example.invalid/repos/demo/project' },
-        { ...base, number: 4, comments: 0.5, state: 'closed', html_url: 'about:blank' },
+        { ...base, number: 4, comments: 0.5, state: 'closed', closed_at: '2026-01-08T12:00:00Z', html_url: 'about:blank' },
         { ...base, number: 5 },
       ] };
       if (endpoint === 'repos/demo/project/issues/5/comments?per_page=30&page=2') {
         return [{ id: 100, user: { login: 'helper' }, html_url: 'about:blank', body: 'Thanks!' }];
       }
-      if (endpoint === 'repos/demo/project/releases/latest') return { tag_name: 'v1.0', html_url: 'blob:https://github.com/example' };
+      if (endpoint === 'repos/demo/project/releases/latest') return {
+        tag_name: 'v1.0', published_at: '2026-01-09T12:00:00Z', html_url: 'blob:https://github.com/example',
+      };
       assert.fail('Unexpected request: ' + endpoint);
     },
   });
   assert.equal(result.warnings.length, 0);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 5);
+  assert.equal(calls[0], 'user');
   assert.equal(result.stats.checkedIssues, 2);
   assert.deepEqual(result.signals.map((s) => s.url).sort(), [
     'https://github.com/demo/project/issues/4',
@@ -86,7 +101,7 @@ test('a gh timeout stops repeated launches in this poll, and the following poll 
   assert.equal(calls, 1);
   assert.ok(first.warnings.length > 0);
   assert.ok(!JSON.stringify(first).includes('private diagnostic marker'));
-  const next = await collectGithubSignals({ config, state: {}, ghExec: async () => ({ tag_name: 'v1' }) });
+  const next = await collectGithubSignals({ config, state: {}, ghExec: githubWithReleases({ tag_name: 'v1' }) });
   assert.equal(next.signals.length, 2);
   assert.equal(next.warnings.length, 0);
 });
@@ -97,8 +112,8 @@ test('a slower overlapping poll preserves both committed signals and the latest 
   saveConfig(dir, { github: { autoDiscoverMyIssues: false }, watchlist: [{ repo: 'demo/project' }] });
   let releaseOlder;
   const olderResponse = new Promise((resolve) => { releaseOlder = resolve; });
-  const older = runPulsePoll(dir, { ghExec: () => olderResponse, now: new Date('2026-01-01T10:00Z') });
-  const newer = await runPulsePoll(dir, { ghExec: async () => ({ tag_name: 'v2' }), now: new Date('2026-01-01T10:01Z') });
+  const older = runPulsePoll(dir, { ghExec: githubWithReleases(olderResponse), now: new Date('2026-01-01T10:00Z') });
+  const newer = await runPulsePoll(dir, { ghExec: githubWithReleases({ tag_name: 'v2' }), now: new Date('2026-01-01T10:01Z') });
   releaseOlder({ tag_name: 'v1' });
   assert.ok((await older).ok && newer.ok);
   const state = readState(dir);
@@ -115,7 +130,7 @@ test('a failed message commit leaves the checkpoint retryable without duplicatin
     github: { autoDiscoverMyIssues: false },
     watchlist: [{ repo: 'demo/one' }, { repo: 'demo/two' }],
   });
-  const options = { ghExec: async () => ({ tag_name: 'v1' }) };
+  const options = { ghExec: githubWithReleases({ tag_name: 'v1' }) };
   const rename = fs.renameSync;
   let writes = 0;
   const failOneWrite = t.mock.method(fs, 'renameSync', (src, dest) => {

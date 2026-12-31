@@ -730,7 +730,7 @@ test('7. 场景 7：跨渠道隔离不误伤 + 历史旧失败回执兼容边界
   assertZeroLockResidue(dir);
 });
 
-test('8. MCP 端到端验证 v0.5.1 版本号、pulse_sources toggle autoReadOnPorterSuccess 与 UI 沙盒开关渲染', (t) => {
+test('8. MCP 端到端验证 v0.6.0 版本号、pulse_sources toggle autoReadOnPorterSuccess 与 UI 沙盒开关渲染', (t) => {
   const tmp = makeTempDir(t, 'pulse-v051-mcp-');
   const pulseDir = path.join(tmp, 'pulse');
 
@@ -783,7 +783,7 @@ test('8. MCP 端到端验证 v0.5.1 版本号、pulse_sources toggle autoReadOnP
     .filter((l) => l.trim())
     .map((l) => JSON.parse(l));
 
-  assert.equal(out[0].result.serverInfo.version, '0.5.1');
+  assert.equal(out[0].result.serverInfo.version, '0.6.0');
   assert.match(out[1].result.content[0].text, /搬运入库自动静默已读：开启/);
   assert.ok(!out[2].result.isError);
   assert.match(out[3].result.content[0].text, /搬运入库自动静默已读：关闭/);

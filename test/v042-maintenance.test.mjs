@@ -408,16 +408,25 @@ test('5. 直聊默认模型预设已更新为主流新模型，且完整保留�
   assert.doesNotMatch(appSrc, /gemini-2\.5-flash|gpt-4o-mini|gpt-5-mini/);
 });
 
-test('6. 零依赖 MCP App 桥接协议握手完整，且 ui/pulse.html 实测体积 <= 120 KB 无 zod 残留', async () => {
+test('6. 零依赖 MCP App 桥接协议握手完整，且 ui/pulse.html 实测体积 <= 120 KiB 无 zod 残留', async () => {
   // 1) 构建产物与依赖断言
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.devDependencies?.['@modelcontextprotocol/ext-apps'], undefined);
 
   const htmlPath = path.join(REPO_ROOT, 'ui', 'pulse.html');
-  const html = fs.readFileSync(htmlPath, 'utf8');
-  const bytes = Buffer.byteLength(html, 'utf8');
+  // Measure the shipped file before decoding, normalizing line endings or rebuilding it.
+  const file = fs.readFileSync(htmlPath);
+  const bytes = file.length;
+  assert.equal(MAX_UI_BYTES, 122_880);
   assert.ok(bytes > 0 && bytes <= MAX_UI_BYTES, `ui/pulse.html 体积 ${bytes} bytes 超过上限 ${MAX_UI_BYTES} bytes`);
-  assert.ok(bytes <= 120 * 1024, `ui/pulse.html 体积 ${bytes} bytes 超过 120 KB 目标`);
+  assert.ok(bytes <= 120 * 1024, `ui/pulse.html 体积 ${bytes} bytes 超过 120 KiB 目标`);
+  const html = new TextDecoder('utf-8', { fatal: true }).decode(file);
+  assert.match(html, /<meta charset="utf-8"/i);
+  assert.match(html, /追踪清单/);
+  assert.doesNotMatch(html, /\r|<script\b[^>]*\bsrc\s*=|<link\b[^>]*\brel=["']stylesheet/i);
+  assert.equal(html.match(/<script\b/gi)?.length, 1);
+  assert.equal(html.match(/<\/script\b/gi)?.length, 1);
+  assert.equal(html.match(/<\/style\b/gi)?.length, 1);
   assert.doesNotMatch(html, /@modelcontextprotocol\/ext-apps|zod\/v4|cfWorkerProvider/);
 
   // 2) 零依赖 mcp-bridge 协议握手、工具调用、通知与 teardown 闭环验证

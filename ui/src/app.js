@@ -104,7 +104,7 @@ function invalidateSnapshot() {
   state.lastRevision = '';
 }
 
-const app = new App({ name: 'agy-pulse', version: '0.5.1' }, {});
+const app = new App({ name: 'agy-pulse', version: '0.6.0' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -542,6 +542,18 @@ function webLink(raw) {
     }
   } catch { /* Historical messages may contain invalid or relative links. */ }
   return '';
+}
+
+function githubStarHint({ source, meta }) {
+  if (meta?.starHint !== true || !['github-release', 'github-issue'].includes(source)) return '';
+  const { repo, repoUrl } = meta;
+  if (typeof repo !== 'string' || typeof repoUrl !== 'string' || repo.includes('..')) return '';
+  const parts = repo.split('/');
+  if (parts.length !== 2 || !parts.every((s) => /^[a-z0-9](?:[a-z0-9_.-]{0,98}[a-z0-9_])?$/i.test(s))) return '';
+  // Only open the named repository. Keep the original Issue/Release link separate.
+  const url = `https://github.com/${repo}`;
+  if (repoUrl.toLowerCase() !== url.toLowerCase()) return '';
+  return `<div class="star-hint">喜欢这个项目的话，可以去<button class="link-btn" data-open-url="${escapeHtml(url)}">仓库主页 ↗</button>手动标星。</div>`;
 }
 
 async function handleOpenUrl(raw) {
@@ -1081,14 +1093,14 @@ function renderFeedView() {
         </div>
       `;
     } else {
-      const ghUser = state.pollState?.githubUser;
+      const ghUser = state.pollState?.githubSync?.login || state.pollState?.githubUser;
       const dealCount = state.counts?.deals || 0;
       const showDealHint = !isArchiveView && state.filter === 'all' && !state.query && dealCount > 0;
       timelineHtml = `
         <div class="empty-state">
           <div class="empty-title">当前视图还没有消息</div>
           <div class="empty-desc">
-            ${ghUser ? `已识别 GitHub 账号 @${escapeHtml(ghUser)}。` : ''}点击上方「立即巡检」即可零 Token 抓取你的外部 Issue 动态和追踪仓库新版 Release；也可以先去追踪清单加几个常用开源项目。${showDealHint ? `当前另有 ${dealCount} 条好物捡漏收纳在「好物捡漏」分类中。` : ''}
+            ${ghUser ? `上次识别的 GitHub 账号为 @${escapeHtml(ghUser)}。` : ''}点击上方「立即巡检」检查已启用的数据源，也可以去追踪清单管理标星仓库、Issue 和手动追更。${showDealHint ? `当前另有 ${dealCount} 条好物捡漏收纳在「好物捡漏」分类中。` : ''}
           </div>
           <div class="empty-actions">
             <button class="btn btn-primary" id="btn-empty-poll" ${state.polling ? 'disabled' : ''}>立即执行首次巡检</button>
@@ -1115,7 +1127,7 @@ function renderFeedView() {
             const isDeal = isDealMessage(m);
             const isMaskedDeal = isDeal && state.privacyMode;
             const brief = buildConversationalBrief(m);
-            const subTag = isMaskedDeal ? '' : m.meta?.repo || m.meta?.feedTitle || m.meta?.sourceName || m.meta?.repoName || m.meta?.from || '';
+            const subTag = isMaskedDeal ? '' : String(m.meta?.repo || m.meta?.feedTitle || m.meta?.sourceName || m.meta?.repoName || m.meta?.from || '');
             const subTagInBrief = subTag && brief.toLowerCase().includes(subTag.toLowerCase());
             const dealTier = isDeal && !isMaskedDeal ? String(m.meta?.tier || '').toUpperCase() : '';
             const dealTierBadge =
@@ -1141,6 +1153,7 @@ function renderFeedView() {
                     <span class="card-time">${escapeHtml(formatShortTime(m.ts))}</span>
                   </div>
                   <div class="bubble-brief">${formatLightMarkdown(brief)}</div>
+                  ${isMaskedDeal ? '' : githubStarHint(m)}
                   <div class="bubble-foot">
                     <span>${state.selectMode ? '点击选中或取消勾选' : isMaskedDeal ? '防偷窥中 · 点击临时展开 ▾' : '点击展开详细资料 ▾'}</span>
                     ${!isArchiveView ? `<button class="btn btn-sm btn-ghost" data-mark-action="${m.read ? 'unread' : 'read'}" data-id="${escapeHtml(m.id)}">${m.read ? '标未读' : '标已读'}</button>` : '<span class="badge badge-neutral">冷归档</span>'}
@@ -1190,6 +1203,7 @@ function renderFeedView() {
                 </div>
                 <div class="card-title">${escapeHtml(m.title)}</div>
                 <div class="card-body">${formatLightMarkdown(m.body)}</div>
+                ${githubStarHint(m)}
                 <div class="card-actions">
                   ${link ? `<button class="btn btn-sm" data-open-url="${escapeHtml(link)}">打开链接 ↗</button>` : ''}
                   ${canUpgradeSeries ? `<button class="btn btn-sm btn-primary" data-upgrade-series="${escapeHtml(m.id)}" data-season-id="${escapeHtml(upSid)}">升级合集追更</button>` : ''}
@@ -1294,6 +1308,17 @@ function renderWatchlistView() {
   const cfg = state.config || { watchlist: [], github: {}, collectors: {} };
   const latestMap = state.pollState?.repoLatestRelease || {};
   const gh = cfg.github || {};
+  const sync = state.pollState?.githubSync || {};
+  const login = sync.login || state.pollState?.githubUser;
+  const covered = Number.isSafeInteger(sync.coveredRepos) && sync.coveredRepos >= 0
+    ? `已覆盖 ${sync.coveredRepos} 个仓库` : '覆盖数待同步';
+  const limit = Number.isSafeInteger(gh.maxStarredRepos) && gh.maxStarredRepos > 0 ? gh.maxStarredRepos : 100;
+  const excluded = Array.isArray(gh.excludeRepos) ? gh.excludeRepos.length : 0;
+  const lookback = Number(gh.myIssueLookbackDays) || 90;
+  const status = gh.enabled === false ? '巡检已暂停，追踪设置保留'
+    : Date.parse(sync.retryAfter) > Date.now() ? `${formatShortTime(sync.retryAfter)} 后可重试`
+    : sync.nextCursor > 0 ? '下轮继续巡检' : '';
+  const watchlist = cfg.watchlist || [];
   const collectors = cfg.collectors || {};
   const rss = collectors.rss || { enabled: false, feeds: [] };
   const local = collectors.local || { enabled: false, repos: [], reminders: [] };
@@ -1303,7 +1328,39 @@ function renderWatchlistView() {
   return `
     <main class="main-scroll">
       <section class="panel-section">
-        <h3 class="section-title">添加 GitHub 追更仓库（零 Token）</h3>
+        <div class="modal-head">
+          <h3 class="section-title">GitHub 追踪</h3>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-github-enabled" ${gh.enabled !== false ? 'checked' : ''} />
+            <span>启用 GitHub 巡检</span>
+          </label>
+        </div>
+        <p class="section-sub">${login ? `上次识别账号 @${escapeHtml(login)}` : '账号待巡检识别'}${status ? ` · ${escapeHtml(status)}` : ''}</p>
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-auto-starred" ${gh.autoTrackStarred !== false ? 'checked' : ''} />
+          <span>自动追更已标星的公开仓库</span>
+        </label>
+        <p class="section-sub">标星追更${covered} · 上限 ${limit} 个 · 排除 ${excluded} 个。首次只记录当前版本，排除设置不影响 Issue 和手动追更。</p>
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-auto-issues" ${gh.autoDiscoverMyIssues !== false ? 'checked' : ''} />
+          <span>追踪我参与的外部 Issue 新回复和关闭动态，检查关联仓库近 60 天的 Release</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-own-repo-issues" ${gh.includeOwnRepoIssues ? 'checked' : ''} />
+          <span>同时包含我自己名下仓库的 Issue</span>
+        </label>
+        <div class="field" style="max-width: 220px;">
+          <label for="sel-lookback-days">Issue 回溯窗口</label>
+          <select class="select" id="sel-lookback-days">
+            ${[...new Set([30, 90, 180, lookback])].map((days) =>
+              `<option value="${days}" ${days === lookback ? 'selected' : ''}>最近 ${days} 天${days === 90 ? '（推荐）' : ''}</option>`
+            ).join('')}
+          </select>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <h3 class="section-title">GitHub 手动追更（启用 ${watchlist.filter((w) => w.trackReleases !== false).length} / ${watchlist.length}）</h3>
         <p class="section-sub">支持输入 <code>owner/repo</code> 或直接粘贴完整 GitHub 仓库链接，自动追踪最新 Release。</p>
         <div class="form-row">
           <div class="field">
@@ -1316,48 +1373,29 @@ function renderWatchlistView() {
         </div>
         <div class="watch-list">
           ${
-            cfg.watchlist.length === 0
+            watchlist.length === 0
               ? '<div class="section-sub">暂无手动添加的仓库。</div>'
-              : cfg.watchlist
+              : watchlist
                   .map((w) => {
                     const latest = latestMap[w.repo.toLowerCase()] || '';
                     return `
-                      <div class="watch-item">
+                      <div class="watch-item github-watch">
                         <div>
                           <div class="watch-repo">${escapeHtml(w.repo)} ${latest ? `<span class="badge badge-neutral">${escapeHtml(latest)}</span>` : ''}</div>
                           ${w.note ? `<div class="watch-note">${escapeHtml(w.note)}</div>` : ''}
                         </div>
-                        <button class="btn btn-sm btn-danger" data-watch-remove="${escapeHtml(w.repo)}">移除</button>
+                        <div class="card-tags">
+                          <label class="checkbox-row">
+                            <input type="checkbox" data-watch-track="${escapeHtml(w.repo)}" ${w.trackReleases !== false ? 'checked' : ''} />
+                            <span>追更</span>
+                          </label>
+                          <button class="btn btn-sm btn-danger" data-watch-remove="${escapeHtml(w.repo)}">移除</button>
+                        </div>
                       </div>
                     `;
                   })
                   .join('')
           }
-        </div>
-      </section>
-
-      <section class="panel-section">
-        <h3 class="section-title">自动追踪我的 GitHub Issue 与关联新版</h3>
-        <label class="checkbox-row">
-          <input type="checkbox" id="chk-auto-issues" ${gh.autoDiscoverMyIssues !== false ? 'checked' : ''} />
-          <span>自动扫描我近期提过或参与的外部仓库 Issue 新回复 / 关闭状态，并顺带核查对应仓库近 60 天新版 Release</span>
-        </label>
-        <label class="checkbox-row">
-          <input type="checkbox" id="chk-own-repo-issues" ${gh.includeOwnRepoIssues ? 'checked' : ''} />
-          <span>同时包含我自己名下仓库的 Issue（默认关闭，仅聚焦外部开源项目反馈）</span>
-        </label>
-        <div class="form-row">
-          <div class="field" style="max-width: 220px;">
-            <label>Issue 回溯窗口</label>
-            <select class="select" id="sel-lookback-days">
-              <option value="30" ${Number(gh.myIssueLookbackDays) === 30 ? 'selected' : ''}>最近 30 天</option>
-              <option value="90" ${Number(gh.myIssueLookbackDays || 90) === 90 ? 'selected' : ''}>最近 90 天（推荐）</option>
-              <option value="180" ${Number(gh.myIssueLookbackDays) === 180 ? 'selected' : ''}>最近 180 天</option>
-            </select>
-          </div>
-          <div class="field" style="justify-content: flex-end;">
-            <span class="section-sub">当前识别账号：${state.pollState?.githubUser ? `@${escapeHtml(state.pollState.githubUser)}` : '待首次巡检自动识别'}</span>
-          </div>
         </div>
       </section>
 
@@ -1971,7 +2009,10 @@ function bindEvents() {
   }
 
   document.querySelectorAll('[data-open-url]').forEach((btn) => {
-    btn.addEventListener('click', () => handleOpenUrl(btn.getAttribute('data-open-url')));
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      return handleOpenUrl(btn.getAttribute('data-open-url'));
+    });
   });
 
   document.querySelectorAll('[data-reply-id]').forEach((btn) => {
@@ -2252,23 +2293,39 @@ function bindEvents() {
     });
   });
 
-  const saveGithubWatchOpts = async () => {
-    invalidateSnapshot();
-    const autoDiscoverMyIssues = Boolean(document.getElementById('chk-auto-issues')?.checked);
-    const includeOwnRepoIssues = Boolean(document.getElementById('chk-own-repo-issues')?.checked);
-    const myIssueLookbackDays = Number(document.getElementById('sel-lookback-days')?.value || 90);
-    const { payload } = await callAppTool('pulse_ui_watchlist', {
-      action: 'toggleGithub',
-      autoDiscoverMyIssues,
-      includeOwnRepoIssues,
-      myIssueLookbackDays,
+  const bindGithubOption = (input, field, action = 'toggleGithub') => {
+    input?.addEventListener('change', async () => {
+      const repo = input.getAttribute('data-watch-track');
+      const value = field === 'myIssueLookbackDays' ? Number(input.value) : input.checked;
+      input.disabled = true;
+      try {
+        invalidateSnapshot();
+        const { res, payload } = await callAppTool('pulse_ui_watchlist', {
+          action,
+          ...(repo ? { repo } : {}),
+          [field]: value,
+        });
+        const saved = repo
+          ? payload?.config?.watchlist?.find((item) => item.repo === repo)
+          : payload?.config?.github;
+        if (res?.isError || saved?.[field] !== value) throw new Error('未确认追踪设置');
+        applySnapshot(payload);
+        showToast('已更新 GitHub 追踪设置');
+      } catch {
+        // Restore the last confirmed controls, including the Issue window and per-repo choices.
+        render();
+        showToast('未能确认 GitHub 追踪设置，请刷新后重试');
+      } finally {
+        input.disabled = false;
+      }
     });
-    applySnapshot(payload);
-    showToast('已更新 GitHub 追踪设置');
   };
-  document.getElementById('chk-auto-issues')?.addEventListener('change', saveGithubWatchOpts);
-  document.getElementById('chk-own-repo-issues')?.addEventListener('change', saveGithubWatchOpts);
-  document.getElementById('sel-lookback-days')?.addEventListener('change', saveGithubWatchOpts);
+  bindGithubOption(document.getElementById('chk-github-enabled'), 'enabled');
+  bindGithubOption(document.getElementById('chk-auto-starred'), 'autoTrackStarred', 'toggleStarred');
+  bindGithubOption(document.getElementById('chk-auto-issues'), 'autoDiscoverMyIssues');
+  bindGithubOption(document.getElementById('chk-own-repo-issues'), 'includeOwnRepoIssues');
+  bindGithubOption(document.getElementById('sel-lookback-days'), 'myIssueLookbackDays');
+  document.querySelectorAll('[data-watch-track]').forEach((input) => bindGithubOption(input, 'trackReleases', 'add'));
 
   // RSS / Local / Gmail 多源采集事件
   document.getElementById('rss-url-input')?.addEventListener('input', (e) => { state.rssUrlInput = e.target.value; });
