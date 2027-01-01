@@ -2,6 +2,16 @@
 
 All notable changes to `agy-pulse` (哈基信使 · AGY Pulse) are documented in this file.
 
+## [0.6.1] - 2027-01-02
+
+### Fixed
+- **B 站收藏夹三路分拣防 412 方案 C**：
+  - 详情判定升级为三级匿名无 Cookie 回退（`L1 /x/web-interface/view/detail` → `L2 /x/web-interface/view` → `L3 /x/polymer/web-space/seasons_series_list`），遇 `412` / `-412` / `-352` / `429` / 超时单层冷却并受 `MAX_POLL_MS` / `MAX_DETAIL_MS` 预算控制，绝不覆盖基线或触发风暴。
+  - 新增降级单期补检队列 `lib/triage-reconcile.mjs`：精确区分合法空预览与 L3 暂不可用（`previewPending: true`），保留 `triageDegraded: true` 待下轮或迟到 Porter 回执补确认（仅补 1 张确认卡片，绝不触碰既有老视频原件）。
+  - 派单附带 16 位规范化路径 SHA-256 摘要 `pulseMailbox`，防止切换信箱后异信箱错领派单。
+  - 修复轻索引 `triage-notes.jsonl` 将仅正文大小写不同的 BV 号误合并的问题（仅统一 `bv` 前缀）。
+  - 经 Personal Audit v2.0 六项源码核验、红队裁决与真实 B 站 34 源只读巡检实测通过（0 告警、0 次 412、0 凭据泄露）。
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

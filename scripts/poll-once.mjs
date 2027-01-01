@@ -7,7 +7,8 @@ async function main() {
   const dataDir = getDataDir();
   console.log('[哈基信使] 开始执行零 Token 巡检。');
   const key = readSecrets(dataDir).apiKey;
-  const res = redactSecrets(await runPulsePoll(dataDir), key, readSecrets(dataDir).apiKey);
+  const deadlineMs = Number(process.env.AGY_PULSE_DEADLINE_MS) || undefined;
+  const res = redactSecrets(await runPulsePoll(dataDir, { deadlineMs }), key, readSecrets(dataDir).apiKey);
   if (!res.ok) {
     console.error(`[哈基信使] 巡检失败：${res.error}`);
     process.exitCode = 1;

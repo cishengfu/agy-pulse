@@ -358,11 +358,15 @@ test('4. 首次静默建基线 0 详情请求/0 派单/0 写索引；增量全�
         ],
       });
     }
-    if (url.includes('x/web-interface/view')) {
+    if (url.includes('seasons_series_list')) {
+      return makeJsonResponse({ items_lists: { seasons_list: [], series_list: [] } });
+    }
+    if (url.includes('x/web-interface/view/detail')) {
+      const makeView = (View) => makeJsonResponse({ View });
       const bvid = new URL(url).searchParams.get('bvid');
       viewCalls.push(bvid);
       if (bvid === 'BV1IncTrak01') {
-        return makeJsonResponse({
+        return makeView({
           bvid,
           title: '既追合集第12期',
           tid: 1,
@@ -374,7 +378,7 @@ test('4. 首次静默建基线 0 详情请求/0 派单/0 写索引；增量全�
         });
       }
       if (bvid === 'BV1IncNote02') {
-        return makeJsonResponse({
+        return makeView({
           bvid,
           title: '超强开源桌面工具箱整合包',
           tid: 230,
@@ -385,7 +389,7 @@ test('4. 首次静默建基线 0 详情请求/0 派单/0 写索引；增量全�
         });
       }
       if (bvid === 'BV1IncSeri03') {
-        return makeJsonResponse({
+        return makeView({
           bvid,
           title: '未来遗迹 第03集',
           tid: 47,
@@ -397,7 +401,7 @@ test('4. 首次静默建基线 0 详情请求/0 派单/0 写索引；增量全�
         });
       }
       if (bvid === 'BV1IncSing04') {
-        return makeJsonResponse({
+        return makeView({
           bvid,
           title: '独立创意CG短片《雨夜》',
           tid: 47,
@@ -437,8 +441,11 @@ test('4. 首次静默建基线 0 详情请求/0 派单/0 写索引；增量全�
   assert.equal(r2.ok, true);
   assert.equal(r2.addedCount, 4);
   assert.deepEqual(viewCalls, ['BV1IncTrak01', 'BV1IncNote02', 'BV1IncSeri03', 'BV1IncSing04']);
-  // 4 条增量发 4 次详情，中间应有 3 次礼貌限速等待
-  assert.deepEqual(sleepCalls, [750, 750, 750]);
+  // 两轮各一次源间等待。增量轮首条也等待，4 条详情 + 两位无官方合集的 UP 主列表补查。
+  assert.equal(sleepCalls.length, 8);
+  assert.ok([sleepCalls[0], sleepCalls.at(-1)].every(ms => ms >= 300 && ms <= 500));
+  assert.ok(sleepCalls.slice(1, -1).every(ms => ms >= 750 && ms <= 950));
+  assert.ok(r2.addedMessages.every(m => !m.meta.detailErrors));
 
   assert.equal(r2.stats.triageAlreadyTracked, 1);
   assert.equal(r2.stats.triageNoteOnly, 1);
@@ -452,7 +459,7 @@ test('4. 首次静默建基线 0 详情请求/0 派单/0 写索引；增量全�
   assert.equal(notes.length, 1);
   assert.equal(notes[0].bvid, 'BV1IncNote02');
   assert.doesNotMatch(notes[0].introSnippet, /ghp_1234567890|sk-triage-secret/);
-  const dupNote = appendTriageNote(pulseDir, { bvid: 'bv1incnote02', title: '重复测试' });
+  const dupNote = appendTriageNote(pulseDir, { bvid: 'bv1IncNote02', title: '重复测试' });
   assert.equal(dupNote.inserted, false);
   assert.equal(readTriageNotes(pulseDir).length, 1);
 
@@ -559,7 +566,7 @@ test('5. 同一 seasonId 多次出现防刷屏去重，且仍保底收单期；�
   assert.equal(r3.addedMessages[0].meta.upgradeSuppressed, true);
 });
 
-test('6. 详情 API (/view) 瞬时失败时优雅降级为 single_download（保底防下架，不丢单不崩溃）', async (t) => {
+test('6. 三级详情均失败时优雅降级为 single_download（保底防下架，不丢单不崩溃）', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-triage-degrade-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -586,8 +593,7 @@ test('6. 详情 API (/view) 瞬时失败时优雅降级为 single_download（保
         ],
       });
     }
-    // 模拟 /x/web-interface/view 返回 412 风控失败
-    return new Response('', { status: 412 });
+    return makeJsonResponse(null, -412, 412);
   };
 
   await runPulsePoll(pulseDir, { fetchImpl: mockFetch, porterDir, detailDelayMs: 0 });
@@ -597,6 +603,11 @@ test('6. 详情 API (/view) 瞬时失败时优雅降级为 single_download（保
   assert.equal(r2.addedCount, 1);
   assert.equal(r2.addedMessages[0].meta.triageRoute, 'single_download');
   assert.equal(r2.addedMessages[0].meta.triageDegraded, true);
+  const detailErrors = r2.addedMessages[0].meta.detailErrors;
+  assert.deepEqual(detailErrors.map(e => e.stage), ['L1', 'L2', 'L2', 'L3']);
+  assert.ok(detailErrors.every(e => e.status === 412 && e.apiCode === -412));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(pulseDir, 'messages.jsonl'), 'utf8')).meta.detailErrors,
+    detailErrors);
   assert.equal(r2.stats.autoPorterQueued, 1);
   assert.ok(r2.warnings.some((w) => w.includes('412')));
   const inboxFiles = fs.readdirSync(path.join(porterDir, 'inbox')).filter((f) => f.endsWith('.json'));

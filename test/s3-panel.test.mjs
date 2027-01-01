@@ -121,7 +121,7 @@ test('成品握手与版本清单一致，优先展示本轮账号、累计基�
   const p = await panel();
   const lock = JSON.parse(read('package-lock.json'));
   for (const version of [p.version, JSON.parse(read('plugin.json')).version, JSON.parse(read('package.json')).version,
-    lock.version, lock.packages[''].version]) assert.equal(version, '0.6.0');
+    lock.version, lock.packages[''].version]) assert.equal(version, '0.6.1');
   const snap = snapshot();
   p.show(snap);
   for (const label of ['@demo-user', '已覆盖 37 个仓库', '上限 70 个', '排除 1 个', '下轮继续巡检', '&lt;手动追更&gt;', '最近 45 天']) {

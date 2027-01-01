@@ -104,7 +104,7 @@ function invalidateSnapshot() {
   state.lastRevision = '';
 }
 
-const app = new App({ name: 'agy-pulse', version: '0.6.0' }, {});
+const app = new App({ name: 'agy-pulse', version: '0.6.1' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -759,16 +759,17 @@ function sourceBadgeLabel(msg) {
 }
 
 function triageRouteBadge(msg) {
-  const r = msg.meta?.triageRoute;
+  const r = msg.triage?.triageRoute || msg.meta?.triageRoute;
   if (!r) return '';
   if (r === 'note_only') return '<span class="badge badge-neutral">仅留索引</span>';
   if (r === 'already_tracked_series') return '<span class="badge badge-ok">合集已监控</span>';
   if (r === 'single_download') return '<span class="badge badge-ok">单期收藏</span>';
   if (r === 'series_upgrade') {
-    const sid = msg.meta?.upgradeCandidate?.seasonId || '';
-    const st = sid ? state.pollState?.bilibiliUpgradeCandidates?.[sid]?.status : '';
+    const sid = msg.meta?.upgradeCandidate?.candidateKey || msg.meta?.upgradeCandidate?.seasonId || '';
+    const st = msg.triage?.status || (sid ? state.pollState?.bilibiliUpgradeCandidates?.[sid]?.status : '');
     if (st === 'promoted') return '<span class="badge badge-ok">已升合集追更</span>';
-    const ep = Number(msg.meta?.upgradeCandidate?.epCount) || 0;
+    if (st === 'dismissed') return '<span class="badge badge-neutral">已忽略提级</span>';
+    const ep = msg.triage?.epCount || Number(msg.meta?.upgradeCandidate?.epCount) || 0;
     return `<span class="badge badge-series">合集提级${ep ? ` · ${ep}期` : ''}</span>`;
   }
   return '';
@@ -1174,15 +1175,17 @@ function renderFeedView() {
             (m.source === 'porter' ? '入库回执' : '');
           const isSendingEng = state.sendingEngineerId === m.id;
           const isSendingPorter = state.sendingPorterId === m.id;
+          const followup = m.triage?.triageFollowup || m.meta?.triageFollowup;
           const canSendPorter =
             !isArchiveView &&
+            !followup &&
             m.source !== 'porter' &&
             (m.source === 'bilibili' || /bilibili\.com|b23\.tv|\bBV1[0-9A-Za-z]{9}\b/i.test(`${m.url || ''}\n${m.body || ''}`));
-          const upSid = m.meta?.triageRoute === 'series_upgrade' ? m.meta?.upgradeCandidate?.seasonId || '' : '';
-          const canUpgradeSeries =
-            !isArchiveView &&
-            Boolean(upSid) &&
-            state.pollState?.bilibiliUpgradeCandidates?.[upSid]?.status !== 'promoted';
+          const upSid = m.meta?.triageRoute === 'series_upgrade'
+            ? m.meta?.upgradeCandidate?.candidateKey || m.meta?.upgradeCandidate?.seasonId || '' : '';
+          const canUpgradeSeries = !isArchiveView && (m.triage?.canUpgrade ??
+            (Boolean(upSid) && !m.meta?.upgradeSuppressed &&
+            !['dismissed', 'promoted'].includes(state.pollState?.bilibiliUpgradeCandidates?.[upSid]?.status)));
           return `
             <article class="msg-row is-left is-signal ${isChecked ? 'is-selected' : ''}" data-msg-id="${escapeHtml(m.id)}">
               <div class="signal-card is-expanded ${isUnread ? 'is-unread' : ''} ${m.pinned ? 'is-pinned' : ''}">
@@ -1206,10 +1209,10 @@ function renderFeedView() {
                 ${githubStarHint(m)}
                 <div class="card-actions">
                   ${link ? `<button class="btn btn-sm" data-open-url="${escapeHtml(link)}">打开链接 ↗</button>` : ''}
-                  ${canUpgradeSeries ? `<button class="btn btn-sm btn-primary" data-upgrade-series="${escapeHtml(m.id)}" data-season-id="${escapeHtml(upSid)}">升级合集追更</button>` : ''}
+                  ${canUpgradeSeries ? `<button class="btn btn-sm btn-primary" data-upgrade-series="${escapeHtml(m.id)}">升级合集追更</button>` : ''}
                   ${!isArchiveView ? `<button class="btn btn-sm" data-reply-id="${escapeHtml(m.id)}">引用回复</button>` : ''}
                   ${!isArchiveView ? `<button class="btn btn-sm" data-transfer-id="${escapeHtml(m.id)}">转存</button>` : ''}
-                  ${!isArchiveView ? `<button class="btn btn-sm" data-send-engineer="${escapeHtml(m.id)}" ${isSendingEng ? 'disabled' : ''}>${isSendingEng ? '入队中…' : '送去学习'}</button>` : ''}
+                  ${!isArchiveView && !followup ? `<button class="btn btn-sm" data-send-engineer="${escapeHtml(m.id)}" ${isSendingEng ? 'disabled' : ''}>${isSendingEng ? '入队中…' : '送去学习'}</button>` : ''}
                   ${canSendPorter ? `<button class="btn btn-sm" data-send-porter="${escapeHtml(m.id)}" ${isSendingPorter ? 'disabled' : ''}>${isSendingPorter ? '派单中…' : '交给搬运工'}</button>` : ''}
                   ${
                     state.canSendMessage
@@ -2076,14 +2079,12 @@ function bindEvents() {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const messageId = btn.getAttribute('data-upgrade-series');
-      const seasonId = btn.getAttribute('data-season-id') || '';
-      if (!messageId && !seasonId) return;
+      if (!messageId) return;
       try {
         invalidateSnapshot();
         const { payload } = await callAppTool('pulse_ui_sources', {
           action: 'upgrade_series',
           messageId,
-          seasonId,
         });
         applySnapshot(payload);
         showToast(payload?.actionInfo?.alreadyExists ? '该合集已在追更列表中' : '已升级为合集自动追更源');

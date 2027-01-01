@@ -73,7 +73,7 @@ const PKG_VERSION = (() => {
       // 安装态仅携带 plugin.json，继续尝试兜底清单
     }
   }
-  return '0.6.0';
+  return '0.6.1';
 })();
 
 const SERVER_INFO = {
@@ -222,7 +222,7 @@ const TOOLS = [
         singleSubdir: { type: 'string', description: '三路分拣单期精华默认落盘子目录（默认 B站 - 我的收藏夹）。' },
         seriesRootSubdir: { type: 'string', description: '三路分拣连载合集根子目录（默认 B站 - up主合集）。' },
         noteIndexFile: { type: 'string', description: '三路分拣仅留文字索引账本文件名（默认 triage-notes.jsonl）。' },
-        seasonId: { type: 'string', description: '合集提级候选 seasonId（upgrade_series / promote_candidate / dismiss_candidate）。' },
+        seasonId: { type: 'string', description: '官方合集用数字 ID，旧列表用 series:mid:id。两者均可直接使用 messageId。' },
         messageId: { type: 'string', description: '合集提级提示消息 ID（upgrade_series / promote_candidate / dismiss_candidate）。' },
         targetSubdir: { type: 'string', description: '升级合集追更源时的可选自定义落盘相对子目录。' },
         backfillHistory: { type: 'boolean', description: '升级合集追更源时是否同时向搬运工派发历史全集回补单（默认 false 仅从当前静默追新）。' },
@@ -754,6 +754,18 @@ function buildUiSnapshot(dataDir, opts = {}) {
     rawState = readState(dataDir);
   } catch {
     rawState = { ...DEFAULT_STATE, lastPollError: stateError };
+  }
+  // 动态 meta 键也会被短密钥遮罩。只为面板投影固定状态，不把候选标识作为点击凭证。
+  for (const msg of messages) {
+    const { triageRoute, triageFollowup, upgradeCandidate, upgradeSuppressed } = msg.meta;
+    if (msg.source !== 'bilibili' || triageRoute !== 'series_upgrade') continue;
+    const key = upgradeCandidate?.candidateKey || upgradeCandidate?.seasonId;
+    const status = rawState.bilibiliUpgradeCandidates?.[key]?.status || 'pending';
+    msg.triage = {
+      triageRoute, status, triageFollowup: triageFollowup === true,
+      epCount: Number(upgradeCandidate?.epCount) || 0,
+      canUpgrade: Boolean(key && !upgradeSuppressed && status === 'pending'),
+    };
   }
   // 旧版版本表也会积累自动发现的仓名。面板只在手动清单里用它显示版本。
   const watched = new Set(config.watchlist.map((item) => item.repo.toLowerCase()));
